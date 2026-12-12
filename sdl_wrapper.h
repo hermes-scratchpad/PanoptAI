@@ -4,8 +4,13 @@
 /* ---- Initialisierung / Beendigung (wird in der Grunddatei aufgerufen) ---- */
 
 /* Öffnet das Fenster und initialisiert SDL.
+ * software = 1: Software-Renderer (sdl_wrapper_sw.c) statt GPU-Renderer. Schlägt die normale
+ * Initialisierung fehl, wird automatisch der Software-Renderer benutzt; lässt sich SDL gar nicht
+ * initialisieren, geschieht die Ausgabe direkt über X11 (Linux/Unix).
  * Rückgabe: 0 bei Erfolg, ungleich 0 bei Fehler. */
-int SDL_Wrapper_Init(int width, int height, const char *title);
+/* Anzahl der Render-Threads des Software-Renderers (vor SDL_Wrapper_Init): 0 = aus, -1 = halbe System-Threads, n > 0 fest. */
+void SDL_Wrapper_SetSoftwareThreads(int n);
+int SDL_Wrapper_Init(int width, int height, const char *title, int software);
 
 /* Räumt SDL sauber wieder auf (Fenster schließen, Speicher freigeben, ...). */
 void SDL_Wrapper_Quit(void);
@@ -15,6 +20,15 @@ void SDL_Wrapper_Quit(void);
 /* Lädt ein Bild von der Festplatte (png, jpg, ...).
  * Rückgabe: Bild-ID (>0) bei Erfolg, 0 bei Fehler. */
 int LoadImage(const char *file);
+
+/* Wie LoadImage(), hält das Bild aber nur als Textur (keine CPU-Kopie, GetImagePixels()
+ * liefert dafür NULL). Für sehr große Bilder (Karten) - spart viel RAM. Ist die Textur
+ * für die Grafikkarte zu groß, wird sie automatisch verkleinert. */
+int LoadImageGpu(const char *file);
+
+/* Liest nur den Grün-Kanal eines Bildes (z.B. Kollisionskarte), ohne Textur und ohne
+ * dauerhafte CPU-Kopie. Ergebnis mit free() freigeben, NULL bei Fehler. */
+unsigned char *LoadImageGreen(const char *file, int *outWidth, int *outHeight);
 
 /* Erstellt ein leeres, transparentes Bild in der angegebenen Größe.
  * Rückgabe: Bild-ID (>0) bei Erfolg, 0 bei Fehler. */
@@ -147,6 +161,37 @@ int GetMouseIsPressed(int button);
  * Enter = 10, ESC = 27. Alle anderen Sondertasten werden ignoriert.
  * 0, falls keine solche Taste gedrückt wurde. */
 int GetKey(void);
+void ClearKey(void);   /* die Taste dieses Bildes verwerfen (damit sie nicht ein zweites Mal ausgewertet wird) */
+/* Sondertasten (Rückgabewerte von GetKey, außerhalb des ASCII-Bereichs) */
+#define KEY_TAB      9
+#define KEY_BACKTAB  1001   /* Shift+Tab */
+#define KEY_UP       1002
+#define KEY_DOWN     1003
+#define KEY_LEFT     1004
+#define KEY_RIGHT    1005
+double GetTimeSeconds(void);
+/* Bilder aus Pixeln (RGBA-Bytes) und Freigabe */
+int  CreateImageFromPixels(int width, int height, const void *rgba);
+int  CreateStreamingImage(int width, int height);
+void UpdateImagePixels(int imageID, const void *rgba);
+void DestroyImage(int imageID);   /* monotone Zeit in Sekunden */
+
+/* ---- Touch ----
+ * Ein Finger verhält sich wie die linke Maustaste (kurzes Antippen = Klick, Halten = gedrückt).
+ * Zwei Finger bilden eine Geste und lösen keine Klicks aus. GetMouseX/Y liefern dann -1.
+ *
+ * Liefert ungleich 0, wenn sich die Zwei-Finger-Geste seit dem letzten Frame verändert hat:
+ *   ratio       neuer / alter Fingerabstand (>1 = auseinander = hineinzoomen)
+ *   c0x,c0y     Mittelpunkt der beiden Finger im letzten Frame (Fensterpixel)
+ *   c1x,c1y     Mittelpunkt jetzt */
+int GetPinchGesture(double *ratio, double *c0x, double *c0y, double *c1x, double *c1y);
+
+/* Schaltet die Texteingabe (unter Android: die Bildschirmtastatur) ein/aus. */
+void SetTextInput(int on);
+
+/* Funktion, die aufgerufen wird, sobald die App in den Hintergrund wechselt (Android),
+ * z.B. zum Speichern. */
+void SetPauseCallback(void (*cb)(void));
 
 /* ---- Fenstergröße ---- */
 
@@ -157,5 +202,42 @@ int WindowHeight(void);
  * (z.B. über den Schließen-Button). Praktisch für die
  * Abbruchbedingung der Hauptschleife. */
 int ShouldQuit(void);
+
+/* ---- Erweiterungen (UI) ---- */
+
+/* Gefülltes Rechteck (Farbe 0xRRGGBBAA, mit Alpha-Blending) auf die
+ * aktuelle Ausgabe. Viel schneller als Plot() pro Pixel. */
+void FillRect(int x, int y, int w, int h, int c);
+
+/* Wie DrawImage(), multipliziert das Bild aber mit der Farbe c
+ * (0xRRGGBBAA, Weiß = unverändert) - z.B. um Schrift einzufärben. */
+/* Screen-Blending (Glühen, Zauber): Textur = Helligkeitskarte, Mittelpunkt (cx,cy), Größe w x h in Pixeln, Drehung in Grad, Farbe+Stärke c (0xRRGGBBAA) */
+void DrawImageScreen(int imageID, double cx, double cy, double w, double h, double angleDegree, int c);
+int  KeyHeldF1(void);   /* 1, solange F1 gehalten wird */
+void DrawImageTint(int imageID, int x, int y, int width, int height, int c);
+
+/* Zeichnet nur den Ausschnitt (sx,sy,sw,sh) des Bildes nach (dx,dy,dw,dh),
+ * getönt mit Farbe c (0xRRGGBBAA). Grundlage für Schrift (Font-Atlas). */
+void DrawImagePartTint(int imageID, int sx, int sy, int sw, int sh,
+                       int dx, int dy, int dw, int dh, int c);
+
+/* Wie DrawImageRotated(), getönt mit Farbe c (0xRRGGBBAA). */
+void DrawImageRotatedTint(int imageID, int x, int y, double angleDegree, double scale, int c);
+
+/* Linie von (x1,y1) nach (x2,y2) in Farbe c (0xRRGGBBAA). */
+void DrawLine(int x1, int y1, int x2, int y2, int c);
+
+/* Mausrad-Bewegung seit dem letzten FlipBuffers() (>0 = nach oben). */
+int GetMouseWheel(void);
+
+/* Speichert die aktuelle Ausgabe als BMP. 0 = ok. Für Tests/Doku. */
+int SaveScreenshot(const char *file);
+
+/* Anzeige-Einstellungen zur Laufzeit */
+void SetVSync(int on);              /* vertikale Synchronisation */
+void SetFullscreen(int on);         /* Vollbild (Desktop-Auflösung) */
+void SetFrameLimit(int fps);        /* 0 = unbegrenzt */
+void SetClipRect(int x, int y, int w, int h);   /* Zeichnen auf dieses Rechteck beschränken */
+void ClearClipRect(void);
 
 #endif /* SDL_WRAPPER_H */

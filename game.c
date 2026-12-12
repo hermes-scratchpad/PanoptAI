@@ -1,5 +1,7 @@
 #include "game.h"
 #include "sdl_wrapper.h"
+#include "mapgen.h"
+#include "headless.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -153,6 +155,14 @@ void ClearHero(int hero) {
 
 int MapRenderDistance;
 
+/* Mapgen-Optionen (Defaults; werden aus game.conf gelesen) */
+int chunkSizeConf = 512;        /* Chunk-Kantenlänge in px (Potenz von 2) */
+int genWorkersConf = 4;         /* Anzahl Generator-Worker-Threads */
+int preGenConf = 1;             /* 1 = separater Pre-Gen-Thread */
+int chunkMemoryMBConf = 0;      /* Chunk-Cache-Kontingent in MB; 0 = automatisch */
+int chunkTimeoutMsConf = 0;     /* Chunk-Timeout in ms; 0 = aus */
+int monsterIdleRange = 4000;    /* Monster außer dieser Distanz zum Helden: idle */
+
 void DrawImageScaled(int ImageID, double x, double y, double w, double h) {
     DrawImage(ImageID,x*scale,y*scale,w*scale,h*scale);
 }
@@ -169,78 +179,38 @@ void DrawBoxScaled(double x, double y, double w, double h, int c) {
 }
     
 
-void InitMapCollision(int tile) {
-    if (MapTiles[tile].loaded != 0) {
-        int size = MapTiles[tile].width*MapTiles[tile].height;
-        
-        unsigned char *green = GetImageGreenChannel(MapTiles[tile].collision, &MapTiles[tile].width, &MapTiles[tile].height);
-        if (green == NULL) return;
-        
-        MapTiles[tile].collisionShadow = (char*)malloc(size);
-        if (MapTiles[tile].collisionShadow == NULL) return;
-        
-        
-        for (int x=0; x<MapTiles[tile].width; x++) {
-            for (int y=0; y<MapTiles[tile].height; y++) {
-                int collision = green[x + y * MapTiles[tile].width];
-                if (collision > 127) {
-                    MapTiles[tile].collisionShadow[x+y*MapTiles[tile].width] = 0;
-                } else {
-                    MapTiles[tile].collisionShadow[x+y*MapTiles[tile].width] = 1;
-                }
-            }
-        }
-        
-        free(green);
+/* ---- Prozedurale Map-Darstellung (Chunk-Cache via mapgen) ----
+ * Alte PNG-Kachel-Pipeline (InitMapCollision/LoadMapTile/DrawMap/
+ * DrawOverlay mit bigmap*.png) ist ersetzt durch den Chunk-Cache. */
+static MG_ChunkView s_mgViews[2048];
+static int s_mgViewCount = 0;
+static int s_mgCamX = 0, s_mgCamY = 0;
+
+void DrawMapView(int map, int camX, int camY) {
+    s_mgCamX = camX; s_mgCamY = camY;
+    /* Margin-Reichweite voranfordern (Pre-Gen), exaktes Sichtfenster zeichnen */
+    MG_RequestView(map, camX, camY, MapRenderDistance);
+    s_mgViewCount = MG_CollectViews(map, camX, camY, 0, s_mgViews, 2048);
+#ifdef MAPGEN_DEBUG
+    if (engineStep % 60 == 0)
+        fprintf(stderr, "[dbg] step=%d map=%d cam=(%d,%d) views=%d cache=%d gen=%lld cacheMB=%ld budgetMB=%ld\n",
+                engineStep, map, (int)camX, (int)camY, s_mgViewCount,
+                MG_CacheChunks(), MG_GeneratedCount(),
+                MG_CacheBytes() / 1048576, MG_BudgetBytes() / 1048576);
+#endif
+    for (int i = 0; i < s_mgViewCount; i++) {
+        int sx = s_mgViews[i].worldX - camX + 960;
+        int sy = s_mgViews[i].worldY - camY + 540;
+        DrawImageScaled(s_mgViews[i].texId, sx, sy, s_mgViews[i].size, s_mgViews[i].size);
     }
 }
 
-void LoadMapTile(int tile) {
-    MapTiles[tile].loaded = 1;
-    MapTiles[tile].map = LoadImage(MapTiles[tile].mapFilename);
-    MapTiles[tile].overlay = LoadImage(MapTiles[tile].overlayFilename);
-    MapTiles[tile].collision = LoadImage(MapTiles[tile].collisionFilename);
-    if (MapTiles[tile].collision != 0) InitMapCollision(tile);
-}
-
-void DrawOverlay(int xPos,int yPos) {
-    for (int i=0; i<MAX_TILES; i++) {
-        if (MapTiles[i].exist != 0) {
-            int tileNeeded = 1;
-            if (xPos < MapTiles[i].x-MapRenderDistance) tileNeeded = 0;
-            if (xPos > MapTiles[i].x+MapTiles[i].width+MapRenderDistance) tileNeeded = 0;
-            if (yPos < MapTiles[i].y-MapRenderDistance) tileNeeded = 0;
-            if (yPos > MapTiles[i].y+MapTiles[i].height+MapRenderDistance) tileNeeded = 0;
-            
-            if (tileNeeded!=0) {
-                if (MapTiles[i].loaded == 0) {
-                    LoadMapTile(i);
-                }
-                if (MapTiles[i].overlay > -1) {
-                    DrawImageScaled(MapTiles[i].overlay,MapTiles[i].x-xPos+960,MapTiles[i].y-yPos+540,MapTiles[i].width,MapTiles[i].height);
-                }
-            }
-        }
-    }
-}
-
-void DrawMap(int xPos,int yPos) {
-    for (int i=0; i<MAX_TILES; i++) {
-        if (MapTiles[i].exist != 0) {
-            int tileNeeded = 1;
-            if (xPos < MapTiles[i].x-MapRenderDistance) tileNeeded = 0;
-            if (xPos > MapTiles[i].x+MapTiles[i].width+MapRenderDistance) tileNeeded = 0;
-            if (yPos < MapTiles[i].y-MapRenderDistance) tileNeeded = 0;
-            if (yPos > MapTiles[i].y+MapTiles[i].height+MapRenderDistance) tileNeeded = 0;
-            
-            if (tileNeeded!=0) {
-                if (MapTiles[i].loaded == 0) {
-                    LoadMapTile(i);
-                }
-                if (MapTiles[i].map > -1) {
-                    DrawImageScaled(MapTiles[i].map,MapTiles[i].x-xPos+960,MapTiles[i].y-yPos+540,MapTiles[i].width,MapTiles[i].height);
-                }
-            }
+void DrawOverlayView(void) {
+    for (int i = 0; i < s_mgViewCount; i++) {
+        if (s_mgViews[i].ovTexId != 0) {
+            int sx = s_mgViews[i].worldX - s_mgCamX + 960;
+            int sy = s_mgViews[i].worldY - s_mgCamY + 540;
+            DrawImageScaled(s_mgViews[i].ovTexId, sx, sy, s_mgViews[i].size, s_mgViews[i].size);
         }
     }
 }
@@ -368,43 +338,26 @@ int HeroHasTarget(int hero, int range) {
     return ( CheckToPointDistance(heroes[hero].x,heroes[hero].y,heroes[hero].xTarget,heroes[hero].yTarget,range) == 0 );
 }
 
+/* Kollisions-Abfragen laufen jetzt über den Chunk-Cache (mapgen.c).
+ * Weltkoordinaten: jede Map hat einen eigenen Ursprung (Origin);
+ * outside all maps gilt als unpassierbar. */
 int getMapCollision(int xPos,int yPos) {
-    for (int i=0; i<MAX_TILES; i++) {
-        if (MapTiles[i].exist != 0) {
-            int tileNeeded = 1;
-            if (xPos < MapTiles[i].x) tileNeeded = 0;
-            if (xPos > MapTiles[i].x+MapTiles[i].width) tileNeeded = 0;
-            if (yPos < MapTiles[i].y) tileNeeded = 0;
-            if (yPos > MapTiles[i].y+MapTiles[i].height) tileNeeded = 0;
-            
-            if (tileNeeded!=0) {
-                if (MapTiles[i].loaded == 0) {
-                    LoadMapTile(i);
-                }
-                if (MapTiles[i].collisionShadow != NULL) {
-                    int x = xPos - MapTiles[i].x;
-                    int y = yPos - MapTiles[i].y;
-                    return MapTiles[i].collisionShadow[x+y*MapTiles[i].width];
-                }
-                return 0;
-            }
-        }
+    int mc = MG_MapCount();
+    for (int m = 0; m < mc; m++) {
+        int ox = MG_MapOriginX(m), oy = MG_MapOriginY(m);
+        if (xPos >= ox && xPos < ox + MG_MapWidth(m) &&
+            yPos >= oy && yPos < oy + MG_MapHeight(m))
+            return MG_Collision(m, xPos, yPos);
     }
-    return 0;
+    return 1;
 }
 
-int getMapCollisionBox(int x1,int y1,int x2, int y2) {
-    int collisions=0;
-    for (int y=y1; y<=y2; y++) {
-        for (int x=x1; x<=x2; x++) {
-            collisions+=getMapCollision(x,y);
-        }
-    }
-    return collisions;
+int getMapCollisionBox(int map,int x1,int y1,int x2, int y2) {
+    return MG_CollisionBox(map, x1, y1, x2, y2);
 }
 
-int getMapCollisionBoxCenter(int x,int y,int r) {
-    return getMapCollisionBox(x-r,y-r,x+r,y+r);
+int getMapCollisionBoxCenter(int map,int x,int y,int r) {
+    return MG_CollisionBoxCenter(map, x, y, r);
 }
 
 void StartMap(int hero,int map);
@@ -470,12 +423,12 @@ void MonsterDeamon(int map, int monster) {
                 if (speed > MonsterSpeed(mapdata[map].monsterType[monster])) speed = MonsterSpeed(mapdata[map].monsterType[monster]);
                 nextX += sin(mapdata[map].monsterAngle[monster] / (180.0 / M_PIMALDAUMEN)) * speed;
                 nextY -= cos(mapdata[map].monsterAngle[monster] / (180.0 / M_PIMALDAUMEN)) * speed;
-                if (getMapCollisionBoxCenter(nextX,nextY,0) == 0) {
+                if (getMapCollisionBoxCenter(map,nextX,nextY,0) == 0) {
                     mapdata[map].monsterX[monster] = nextX;
                     mapdata[map].monsterY[monster] = nextY;
-                } else if (getMapCollisionBoxCenter(mapdata[map].monsterX[monster],nextY,0) == 0) {
+                } else if (getMapCollisionBoxCenter(map,mapdata[map].monsterX[monster],nextY,0) == 0) {
                     mapdata[map].monsterY[monster] = nextY;
-                } else if (getMapCollisionBoxCenter(nextX,mapdata[map].monsterY[monster],0) == 0) {
+                } else if (getMapCollisionBoxCenter(map,nextX,mapdata[map].monsterY[monster],0) == 0) {
                     mapdata[map].monsterX[monster] = nextX;
                 }
             }
@@ -484,9 +437,17 @@ void MonsterDeamon(int map, int monster) {
 }
 
 void MonstersDeamon(int map) {
+    int hero = mapdata[map].hero;
     for (int i=0; i<MAX_MONSTERS; i++) {
         if (mapdata[map].monsterExist[i] != 0) {
             if (mapdata[map].monsterAlive[i] != 0) {
+                /* Monster außer Reichweite: vollständig idle (kein
+                 * Bewegen, keine Kollisions-/Ziel-Abfragen). */
+                if (monsterIdleRange > 0 && hero >= 0 && hero < MAX_HEROES) {
+                    double dx = (double)mapdata[map].monsterX[i] - heroes[hero].x;
+                    double dy = (double)mapdata[map].monsterY[i] - heroes[hero].y;
+                    if (dx*dx + dy*dy > (double)monsterIdleRange * (double)monsterIdleRange) continue;
+                }
                 MonsterDeamon(map,i);
             }
         }
@@ -1004,12 +965,12 @@ void HeroDeamon(int hero) {
                     if (speed > heroes[hero].speed) speed = heroes[hero].speed;
                     nextX += sin(heroes[hero].angle / (180.0 / M_PIMALDAUMEN)) * speed;
                     nextY -= cos(heroes[hero].angle / (180.0 / M_PIMALDAUMEN)) * speed;
-                    if (getMapCollisionBoxCenter(nextX,nextY,32) == 0) {
+                    if (getMapCollisionBoxCenter(heroes[hero].map,nextX,nextY,32) == 0) {
                         heroes[hero].x = nextX;
                         heroes[hero].y = nextY;
-                    } else if (getMapCollisionBoxCenter(heroes[hero].x,nextY,32) == 0) {
+                    } else if (getMapCollisionBoxCenter(heroes[hero].map,heroes[hero].x,nextY,32) == 0) {
                         heroes[hero].y = nextY;
-                    } else if (getMapCollisionBoxCenter(nextX,heroes[hero].y,32) == 0) {
+                    } else if (getMapCollisionBoxCenter(heroes[hero].map,nextX,heroes[hero].y,32) == 0) {
                         heroes[hero].x = nextX;
                     }
                 }
@@ -1333,7 +1294,14 @@ void DrawHeroHands(int hero) {
 
 void DrawHero(int canvas, int hero) {
     DrawOutput(canvas);
-    DrawMap(heroes[hero].x,heroes[hero].y);
+    /* Void in exakter bg.png-Farbe (255,199,153): areas ohne Chunks
+     * gehen nahtlos im UI-Hintergrund auf. */
+    FillRect(0, 0, renderWidth, renderHeight, RGBA(255, 199, 153, 255));
+#ifdef MAPGEN_DEBUG
+    if (engineStep % 100 == 0)
+        fprintf(stderr, "[dbg] DrawHero hero=%d canvas=%d step=%d\n", hero, canvas, engineStep);
+#endif
+    DrawMapView(heroes[hero].map,heroes[hero].x,heroes[hero].y);
     if (heroes[hero].walking!=0) {
         if (heroes[hero].autopilotEnabled==0) {
             DrawImageScaled(TargetIcon,960+heroes[hero].xTarget-heroes[hero].x-32,540+heroes[hero].yTarget-heroes[hero].y-32,64,64);
@@ -1344,7 +1312,7 @@ void DrawHero(int canvas, int hero) {
     DrawHeroWings(hero);
     DrawMonsters(heroes[hero].map);
     DrawProjectiles(heroes[hero].map);
-    DrawOverlay(heroes[hero].x,heroes[hero].y);
+    DrawOverlayView();
     
     
     DrawImageScaled(BarTexture,900,440,120,30);
@@ -1488,6 +1456,12 @@ void InitSettings(void) {
     } settings[] = {
         { "renderHeight",     &renderHeight },
         { "renderDistance",   &MapRenderDistance },
+        { "chunkSize",        &chunkSizeConf },
+        { "genWorkers",       &genWorkersConf },
+        { "preGen",           &preGenConf },
+        { "chunkMemoryMB",    &chunkMemoryMBConf },
+        { "chunkTimeoutMs",   &chunkTimeoutMsConf },
+        { "monsterIdleRange", &monsterIdleRange },
     //  { "Setting",          &Variable},
     };
     const size_t n = sizeof(settings) / sizeof(settings[0]);
@@ -1701,12 +1675,20 @@ void HeroGameDeamon(int hero) {
 
 void GameMain(void) {
     engineStep = 0;
-    InitMapTiles();
+    InitSettings();
+    {
+        MG_Config mgcfg;
+        mgcfg.chunkSize = chunkSizeConf;
+        mgcfg.workers   = genWorkersConf;
+        mgcfg.pregen    = preGenConf;
+        mgcfg.memoryMB  = chunkMemoryMBConf;
+        mgcfg.timeoutMs = chunkTimeoutMsConf;
+        MG_Init(&mgcfg);
+    }
     InitMapInfos();
     InitHeroes();
     InitProjectils();
     InitWaypoints();
-    InitSettings();
   //renderHeight = 2160;
     renderWidth = renderHeight;
     renderWidth *= 16;
@@ -1716,23 +1698,24 @@ void GameMain(void) {
   //MapRenderDistance = 1024;
     
     int Canvas = CreateImage(renderWidth,renderHeight);
-    if (Canvas==0) return;
+    if (Canvas==0) { MG_Shutdown(); return; }
     for (int i=0; i<MAX_HEROES; i++) {
         HeroCanvas[i] = CreateImage(renderWidth,renderHeight);
-        if (HeroCanvas[i]==0) return;
+        if (HeroCanvas[i]==0) { MG_Shutdown(); return; }
     }
     
-    if (LoadTextures() == 0) return;
+    if (LoadTextures() == 0) { MG_Shutdown(); return; }
     
     manageMode = 1;
     TestGame();
     
-    while (!ShouldQuit()) {
+    while (!ShouldQuit() && !Headless_ShouldStop()) {
         
         for (int i=0; i<MAX_HEROES; i++) HeroDeamon(i);
         for (int i=0; i<MAX_MAPS; i++) MapDeamon(i);
         for (int i=0; i<MAX_PROJECTILES; i++) ProjectileDeamon(i);
         for (int i=0; i<MAX_HEROES; i++) HeroGameDeamon(i);
+        MG_PumpTextures();
         
         if (manageMode==0) {
             if (ActiveHero>=0) {
@@ -1751,7 +1734,7 @@ void GameMain(void) {
                 if (ActiveHero>=0) {
                     DrawHero(HeroCanvas[ActiveHero],ActiveHero);
                 };
-                DrawOutput(Canvas);
+                DrawOutput(Canvas); /* Ziel für den Blit unten setzen */
                 if (ActiveHero<0) {
                     if (slot==0) DrawImageScaled(HeroBG,238,130,712,400);
                     if (slot==1) DrawImageScaled(HeroBG,970,130,712,400);
@@ -1767,7 +1750,7 @@ void GameMain(void) {
         }
         
         int key = GetKey();
-        if (key==27) return;
+        if (key==27) { MG_Shutdown(); return; }
         if (key=='y') {
             ActiveHero = 0;
             manageMode = 0;
@@ -1923,6 +1906,7 @@ void GameMain(void) {
         }
 
         FlipBuffers();
+        Headless_PostFrame();
         engineStep++;
     }
 }

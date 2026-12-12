@@ -1,0 +1,11 @@
+# Build artifacts
+*.o
+*.gmon
+game
+game_o2
+game_t
+game_slow
+game_dbg
+
+# Test/screenshot output
+shots/
