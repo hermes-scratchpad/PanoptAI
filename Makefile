@@ -11,10 +11,19 @@ all: $(TARGET)
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
+# Verifikations-Tools (brauchen kein SDL): tools/test_layouts, tools/render_map
+tools/test_layouts: tools/test_layouts.c maplayout.c maplayout.h
+	$(CC) $(CFLAGS) -o $@ tools/test_layouts.c maplayout.c $(LDFLAGS)
+
+tools/render_map: tools/render_map.c maplayout.c maplayout.h
+	$(CC) $(CFLAGS) -o $@ tools/render_map.c maplayout.c $(LDFLAGS)
+
+tools: tools/test_layouts tools/render_map
+
 %.o: %.c FORCE
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OBJS) $(TARGET)
+	rm -f $(OBJS) $(TARGET) tools/test_layouts tools/render_map
 
-.PHONY: all clean FORCE
+.PHONY: all clean tools FORCE

@@ -1,15 +1,20 @@
 /* =====================================================================
- * maplayout.c - Layout-Registry + prozedurale Chunk-Generierung
+ * maplayout.c - funktionale Node-Graph-Map-Layouts
  *
- * 5 Standard-Layouts (erweiterbar: neues Layout = eine gen*()-Funktion
- * + Eintrag in MG_Layouts_Init()). Alles wird deterministisch aus
- * Hashes uber (layoutSeed, Zellkoordinaten) erzeugt -> Chunks fugen
- * nahtlos zusammen, Generierung ist chunk-lokal und therefore
- * thread-sicher parallelisierbar.
+ * Jede Map wird in Zellen (cols x rows) unterteilt; pro Zelle liegt ein
+ * Node mit deterministischem Jiggle. Random-DFS-Spannbaum verbindet die
+ * Nodes (garantiert Pfad Start->Ziel + Abzweigungen), Extra-Kanten
+ * erzeugen Schleifen. Der Chunk-Generator zeichnet entlang jeder Kante
+ * einen 500px-Weg; NUR Weg-Pixel sind passierbar (Collision-Default=1).
+ * Held=Start-Node, Boss=Ziel-Node, Monster=random auf dem Wegnetz.
+ *
+ * Neues Layout = ein Eintrag in LAYOUT_SPECS (Grid-Dichte, Jiggle,
+ * Extra-Kanten-Wahrscheinlichkeit, Deko-Thema). Alles deterministisch
+ * aus Hashes ueber (seed, Zellkoordinaten) -> Chunks fugen nahtlos
+ * zusammen, Generierung ist chunk-lokal und thread-sicher.
  *
  * Massstab: 100 px = 1 m. Wege 500 px breit (5 m). Figuren ~64 px.
- * Struktur-Platzierung (Gebaeude, Gaerten, Zaeune, Mauern) rastet auf
- * dem 100x100-px-(1m)-Grid ein.
+ * Origins liegen auf einem globalen 1.000.000-Raster (keine Überlappung).
  * ===================================================================== */
 
 #include "maplayout.h"
@@ -235,11 +240,6 @@ static void stampRoadSeg(Ctx *c, const MG_RoadSeg *s)
     }
 }
 
-static void stampRoads(Ctx *c)
-{
-    for (int i = 0; i < c->L->nSegs; i++) stampRoadSeg(c, &c->L->segs[i]);
-}
-
 /* Kreisförmige Wegfläche (Platz) */
 static void stampRoadDisc(Ctx *c, int ccx, int ccy, int r)
 {
@@ -301,14 +301,14 @@ static void stampPond(Ctx *c, int ccx, int ccy, int r, uint64_t key)
  * jeweiligen Layouts). Wege werden NACH dem Wasser gestempelt und setzen
  * col=0 -> Straßen über dem Fluss werden zu behbaren Brücken. */
 
-static void stampRiverBand(Ctx *c, double (*centerFn)(uint64_t, double), int halfW)
+static void stampRiverBand(Ctx *c, double (*centerFn)(uint64_t, double, void *), int halfW, void *ud)
 {
     uint64_t seed = c->L->seed;
     int x1 = c->x0, x2 = c->x0 + c->cs;
     /* y-Bereich des Flusses grob bestimmen */
     double ymin = 1e30, ymax = -1e30;
     for (int wx = x1; wx <= x2; wx += 64) {
-        double yc = centerFn(seed, wx);
+        double yc = centerFn(seed, wx, ud);
         if (yc - halfW - 40 < ymin) ymin = yc - halfW - 40;
         if (yc + halfW + 40 > ymax) ymax = yc + halfW + 40;
     }
@@ -317,7 +317,7 @@ static void stampRiverBand(Ctx *c, double (*centerFn)(uint64_t, double), int hal
     if (y2 > c->y0 + c->cs) y2 = c->y0 + c->cs;
     for (int wy = y1; wy < y2; wy++) {
         for (int wx = x1; wx < x2; wx++) {
-            double yc = centerFn(seed, wx + 0.5);
+            double yc = centerFn(seed, wx + 0.5, ud);
             double pert = (fbm(seed, wx * 0.006, 7.7, 2, 61) - 0.5) * 90.0;
             double d = fabs(wy + 0.5 - (yc + pert));
             int lx = LX(c, wx), ly = LY(c, wy);
@@ -684,127 +684,6 @@ static void stampArch(Ctx *c, int x, int y, int horiz, uint64_t key)
     }
 }
 
-/* =====================================================================
- * Layout 1: GRID_VILLAGE - orthogonales Strassennetz, Höfe, Gärtner
- * ===================================================================== */
-
-static void genGridVillage(const MG_LayoutDef *L, int cx, int cy, int cs,
-                           uint32_t *px, uint8_t *col, uint32_t *ov)
-{
-    Ctx c = { L, cx, cy, cs, cx * cs, cy * cs, px, col, ov };
-    memset(col, 0, (size_t)cs * cs);
-    if (ov) memset(ov, 0, (size_t)cs * cs * 4);
-    fillGrass(&c);
-
-    /* Strassen werden über stampRoads() gestempelt (L->segs).
-     * Blöcke zwischen den Wegen belegen. */
-    const int spacing = 1600;
-    int road0 = 500;   /* erste Wegmittellinie, 100-Grid */
-    for (int bi = -1; bi <= (L->worldW / spacing); bi++) {
-        for (int bj = -1; bj <= (L->worldH / spacing); bj++) {
-            uint64_t key = hash2(L->seed, bi, bj, 101);
-            int mode = (int)(key % 4);
-            /* Block-Innenraum zwischen Wegkanten + 100 Reserve */
-            int bx1 = road0 + bi * spacing + ROAD_W / 2 + 100;
-            int by1 = road0 + bj * spacing + ROAD_W / 2 + 100;
-            int bx2 = road0 + (bi + 1) * spacing - ROAD_W / 2 - 100;
-            int by2 = road0 + (bj + 1) * spacing - ROAD_W / 2 - 100;
-            if (bi < 0 || bj < 0) {
-                /* Aussensehalb des Netzes: lichte Wald-/ Feldlandschaft */
-                if (hash01(L->seed, bi * 31 + 7, bj * 17, 111) < 0.4) {
-                    int tx = ((bx1 + bx2) / 2 / GRID) * GRID;
-                    int ty = ((by1 + by2) / 2 / GRID) * GRID;
-                    int n = 2 + (int)(hash01(L->seed, bi, bj, 113) * 4);
-                    for (int t = 0; t < n; t++) {
-                        int ox = (int)((hash01(L->seed, t, bi + bj, 127) - 0.5) * 900);
-                        int oy = (int)((hash01(L->seed, bi, t, 131) - 0.5) * 900);
-                        stampTree(&c, ((tx + ox) / GRID) * GRID, ((ty + oy) / GRID) * GRID,
-                                  60 + (int)(hash01(L->seed, t, t, 137) * 70), hash2(L->seed, t, tx + ty, 139));
-                    }
-                }
-                continue;
-            }
-            if (bx2 - bx1 < 200 || by2 - by1 < 200) continue;
-            if (bx2 <= 0 || by2 <= 0 || bx1 >= L->worldW || by1 >= L->worldH) continue;
-            switch (mode) {
-            case 0: {  /* Dorf: 2-4 Gebäude */
-                int n = 2 + (int)(hash01(L->seed, bi, bj, 149) * 3);
-                for (int t = 0; t < n; t++) {
-                    int w = (3 + (int)(hash01(L->seed, t * 3, bi, 151) * 4)) * GRID;
-                    int h = (3 + (int)(hash01(L->seed, t * 5, bj, 157) * 4)) * GRID;
-                    int px_ = bx1 + (int)(hash01(L->seed, t, t + bi, 163) * (double)(bx2 - bx1 - w));
-                    int py_ = by1 + (int)(hash01(L->seed, bj + t, t, 167) * (double)(by2 - by1 - h));
-                    px_ = (px_ / GRID) * GRID; py_ = (py_ / GRID) * GRID;
-                    stampBuilding(&c, px_, py_, w, h, hash2(L->seed, t, px_ + py_, 173));
-                }
-                if (hash01(L->seed, bi * 7, bj * 13, 179) < 0.5)
-                    stampCart(&c, ((bx1 + bx2) / 2 / GRID) * GRID, ((by1 + by2) / 2 / GRID) * GRID,
-                              (int)(hash01(L->seed, bi, bj, 181) * 2), hash2(L->seed, bi, bj, 191));
-                break;
-            }
-            case 1: {  /* Hof: Garten + Zaun + Scheune */
-                int gw = 5 * GRID, gh = 4 * GRID;
-                int gx = bx1 + (int)(hash01(L->seed, bi, bj, 193) * (double)((bx2 - bx1 - gw) / GRID)) * GRID;
-                int gy = by1 + (int)(hash01(L->seed, bj, bi, 197) * (double)((by2 - by1 - gh) / GRID)) * GRID;
-                stampGarden(&c, gx, gy, gw, gh, hash2(L->seed, gx, gy, 199));
-                stampFenceLine(&c, gx, gy, gx + gw, gy);
-                stampFenceLine(&c, gx, gy + gh, gx + gw, gy + gh);
-                stampFenceLine(&c, gx, gy, gx, gy + gh);
-                stampFenceLine(&c, gx + gw, gy, gx + gw, gy + gh);
-                int bw = 4 * GRID, bh = 3 * GRID;
-                stampBuilding(&c, bx1, by2 - bh - GRID, bw, bh, hash2(L->seed, gx, gy, 211));
-                if (hash01(L->seed, bi, bj, 223) < 0.6)
-                    stampHay(&c, gx + gw + GRID, gy, 3 * GRID, 2 * GRID);
-                break;
-            }
-            case 2: {  /* Hain: Baumgruppe + ggf. Teich */
-                int n = 4 + (int)(hash01(L->seed, bi, bj, 227) * 5);
-                for (int t = 0; t < n; t++) {
-                    int tx = bx1 + (int)(hash01(L->seed, t * 11, bi, 229) * (double)(bx2 - bx1));
-                    int ty = by1 + (int)(hash01(L->seed, t * 13, bj, 233) * (double)(by2 - by1));
-                    stampTree(&c, (tx / GRID) * GRID, (ty / GRID) * GRID,
-                              55 + (int)(hash01(L->seed, t, tx, 239) * 75), hash2(L->seed, t, ty, 241));
-                }
-                if (hash01(L->seed, bi * 3, bj * 5, 251) < 0.35)
-                    stampPond(&c, (bx1 + bx2) / 2, (by1 + by2) / 2,
-                              140 + (int)(hash01(L->seed, bi, bj, 257) * 160), hash2(L->seed, bi, bj, 263));
-                stampRubble(&c, (bx1 + bx2) / 2, by1, 5, hash2(L->seed, bi, bj, 269));
-                break;
-            }
-            case 3: {  /* Feld: lange Beete + vereinzelte Bäume */
-                int rows = 2 + (int)(hash01(L->seed, bi, bj, 271) * 2);
-                for (int t = 0; t < rows; t++) {
-                    int gy = by1 + t * 3 * GRID + GRID;
-                    stampGarden(&c, bx1, gy, bx2 - bx1, 2 * GRID, hash2(L->seed, t, bi, 277));
-                }
-                stampFenceLine(&c, bx1, by1, bx2, by1);
-                stampFenceLine(&c, bx1, by2, bx2, by2);
-                if (hash01(L->seed, bi, bj, 281) < 0.5)
-                    stampTree(&c, ((bx1 + bx2) / 2 / GRID) * GRID, ((by1 + by2) / 2 / GRID) * GRID, 90, hash2(L->seed, bi, bj, 283));
-                break;
-            }
-            }
-        }
-    }
-
-    /* Torbögen an einigen Kreuzungen (Overlay) */
-    if (ov) {
-        for (int i = 0; i <= L->worldW / spacing; i++) {
-            for (int j = 0; j <= L->worldH / spacing; j++) {
-                if ((i + j) % 3 == 1) {
-                    int ax = road0 + i * spacing, ay = road0 + j * spacing;
-                    /* Chunk-Überlappung prüfen */
-                    if (ax + 200 >= c.x0 && ax - 200 < c.x0 + c.cs &&
-                        ay + 200 >= c.y0 && ay - 200 < c.y0 + c.cs) {
-                        /* Bogen quer zur horizontalen Straße -> vertikal spannen */
-                        stampArch(&c, ax, ay, 0, hash2(L->seed, i, j, 293));
-                    }
-                }
-            }
-        }
-    }
-    stampRoads(&c);
-}
 
 /* =====================================================================
  * Registry (vorläufig; wird unten vollständig befüllt)
@@ -872,609 +751,449 @@ static void stampFlowers(Ctx *c, int x, int y, int w, int h, uint64_t key)
 }
 
 /* =====================================================================
- * Layout 2: RING_CITY - konzentrische Ringstraßen + Radialen + Platz
+ * Funktionale Node-Graph-Layouts
+ *
+ * Pro Map: Grid-Zellen -> ein Node pro Zelle (deterministischer Jiggle)
+ * -> Kanten (Random-DFS-Spannbaum + Extra-Kanten) -> Wege entlang Kanten.
+ * Nur Weg-Pixel passierbar (Collision-Default invertiert).
+ * Held startet am Start-Node, Boss am Ziel-Node, Monster random auf Wegen.
  * ===================================================================== */
 
-static void genRingCity(const MG_LayoutDef *L, int cx, int cy, int cs,
-                        uint32_t *px, uint8_t *col, uint32_t *ov)
+#define NODE_MARGIN 350   /* Nodes bleiben >= 350 px vom Map-Rand (Weg halb 250) */
+
+/* --- Node-Positionen: Zellmitte + Jiggle, geklemmt ---------------------- */
+static void buildNodePositions(uint64_t seed, int cols, int rows,
+                               int worldW, int worldH, double jitter,
+                               int **outNX, int **outNY)
 {
-    Ctx c = { L, cx, cy, cs, cx * cs, cy * cs, px, col, ov };
-    memset(col, 0, (size_t)cs * cs);
-    if (ov) memset(ov, 0, (size_t)cs * cs * 4);
-    fillGrass(&c);
-
-    stampRoadDisc(&c, 4100, 4100, 750);   /* Zentraler Platz */
-    stampRoads(&c);                        /* Ringe + Radialen */
-
-    const int R[3] = { 1000, 2200, 3400 };
-    /* Bauliche Wedges zwischen den Ringen (8 Sektoren à 45°) */
-    for (int band = 0; band < 3; band++) {
-        int rIn  = (band == 0) ? R[0] + ROAD_W / 2 + 100 : R[band - 1] + ROAD_W / 2 + 100;
-        int rOut = (band == 2) ? 4700 : R[band] - ROAD_W / 2 - 100;
-        for (int s = 0; s < 8; s++) {
-            uint64_t key = hash2(L->seed, band * 8 + s, band, 307);
-            int mode = (int)(key % 4);
-            double a0 = (s * 45.0 + 22.5) * M_PI / 180.0;
-            double rad = (rIn + rOut) / 2.0;
-            int bx = (int)(4100.0 + cos(a0) * rad);
-            int by = (int)(4100.0 + sin(a0) * rad);
-            bx = (bx / GRID) * GRID; by = (by / GRID) * GRID;
-            /* Aussenthalb von Ring 2: lockere Landschaft */
-            if (band == 2 && mode == 3) {
-                int n = 2 + (int)(hash01(L->seed, s, band, 311) * 4);
-                for (int t = 0; t < n; t++) {
-                    int ox = (int)((hash01(L->seed, t, s, 313) - 0.5) * 700);
-                    int oy = (int)((hash01(L->seed, s, t, 317) - 0.5) * 700);
-                    stampTree(&c, ((bx + ox) / GRID) * GRID, ((by + oy) / GRID) * GRID,
-                              55 + (int)(hash01(L->seed, t, t, 331) * 70), hash2(L->seed, t, s, 337));
-                }
-                continue;
-            }
-            switch (mode) {
-            case 0: {  /* Gebäudezeile */
-                int n = 1 + (int)(hash01(L->seed, s, band, 349) * 3);
-                for (int t = 0; t < n; t++) {
-                    int w = (2 + (int)(hash01(L->seed, t, s * 3, 353) * 4)) * GRID;
-                    int h = (2 + (int)(hash01(L->seed, s, t * 5, 359) * 3)) * GRID;
-                    int ox = (int)((hash01(L->seed, t, t, 367) - 0.5) * 500);
-                    int oy = (int)((hash01(L->seed, s + t, t, 373) - 0.5) * 500);
-                    stampBuilding(&c, ((bx + ox) / GRID) * GRID, ((by + oy) / GRID) * GRID, w, h,
-                                  hash2(L->seed, t, bx, 379));
-                }
-                break;
-            }
-            case 1: {  /* Garten + Zaun */
-                int gw = 4 * GRID, gh = 3 * GRID;
-                stampGarden(&c, bx - gw / 2, by - gh / 2, gw, gh, hash2(L->seed, s, band, 383));
-                stampFenceLine(&c, bx - gw / 2, by - gh / 2, bx + gw / 2, by - gh / 2);
-                stampFenceLine(&c, bx - gw / 2, by + gh / 2, bx + gw / 2, by + gh / 2);
-                stampFenceLine(&c, bx - gw / 2, by - gh / 2, bx - gw / 2, by + gh / 2);
-                stampFenceLine(&c, bx + gw / 2, by - gh / 2, bx + gw / 2, by + gh / 2);
-                break;
-            }
-            case 2: {  /* Baumgruppe */
-                int n = 3 + (int)(hash01(L->seed, s * 7, band, 389) * 4);
-                for (int t = 0; t < n; t++) {
-                    int ox = (int)((hash01(L->seed, t, s, 397) - 0.5) * 600);
-                    int oy = (int)((hash01(L->seed, s, t, 399) - 0.5) * 600);
-                    stampTree(&c, ((bx + ox) / GRID) * GRID, ((by + oy) / GRID) * GRID,
-                              50 + (int)(hash01(L->seed, t, t, 401) * 80), hash2(L->seed, t, s + band, 409));
-                }
-                break;
-            }
-            default: break;  /* leer */
-            }
-        }
+    int n = cols * rows;
+    int cw = worldW / cols, ch = worldH / rows;
+    int *nx = malloc(sizeof(int) * n), *ny = malloc(sizeof(int) * n);
+    for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) {
+        int idx = j * cols + i;
+        double jx = (hash01(seed, i, j, 101) - 0.5) * 2.0 * jitter * cw;
+        double jy = (hash01(seed, i, j, 103) - 0.5) * 2.0 * jitter * ch;
+        int x = (int)(i * cw + cw / 2.0 + jx);
+        int y = (int)(j * ch + ch / 2.0 + jy);
+        if (x < NODE_MARGIN) x = NODE_MARGIN;
+        if (x > worldW - NODE_MARGIN) x = worldW - NODE_MARGIN;
+        if (y < NODE_MARGIN) y = NODE_MARGIN;
+        if (y > worldH - NODE_MARGIN) y = worldH - NODE_MARGIN;
+        nx[idx] = x; ny[idx] = y;
     }
-
-    /* Torbögen an den 4 Kardinal-Einfahrten in den inneren Ring */
-    if (ov) {
-        struct { int x, y, horiz; } gates[4] = {
-            { 4100 + 1000, 4100, 1 }, { 4100 - 1000, 4100, 1 },
-            { 4100, 4100 + 1000, 0 }, { 4100, 4100 - 1000, 0 },
-        };
-        for (int g = 0; g < 4; g++)
-            if (gates[g].x + 200 >= c.x0 && gates[g].x - 200 < c.x0 + c.cs &&
-                gates[g].y + 200 >= c.y0 && gates[g].y - 200 < c.y0 + c.cs)
-                stampArch(&c, gates[g].x, gates[g].y, gates[g].horiz, hash2(L->seed, g, 0, 411));
-    }
-    stampRoads(&c);
+    *outNX = nx; *outNY = ny;
 }
 
-/* =====================================================================
- * Layout 3: RIVER_CROSSING - mäandernde Hauptstraße, Fluss mit Brücken
- * ===================================================================== */
-
-static double riverY3(uint64_t seed, double wx)
+/* --- Kanten: Random-DFS-Spannbaum + Extra-Kanten (beides deterministisch) */
+static void buildEdges(uint64_t seed, int cols, int rows, double extraProb,
+                       int **outA, int **outB, int *outN)
 {
-    (void)seed;
-    return 8200.0 + 220.0 * sin(wx / 900.0) + 80.0 * sin(wx / 331.0 + 1.0);
+    int n = cols * rows;
+    int cap = n * 3 + 8;
+    int *ea = malloc(sizeof(int) * cap), *eb = malloc(sizeof(int) * cap);
+    int ne = 0;
+    uint8_t *vis = calloc(n, 1);
+    uint8_t *hasEdge = calloc((size_t)n * n, 1);   /* Dedupe; n <= 64 -> 4 KB */
+    int *stack = malloc(sizeof(int) * n);
+    int sp = 0;
+    static const int DX[4] = { 1, -1, 0, 0 };
+    static const int DY[4] = { 0, 0, 1, -1 };
+
+    /* Randomisierter DFS (iterativ) ab Zelle (0,0): Spannbaum.
+       Nachbarschaftsreihenfolge pro Zelle hash-gemischt => deterministisch. */
+    vis[0] = 1; stack[sp++] = 0;
+    while (sp > 0) {
+        int cur = stack[sp - 1];
+        int ci = cur % cols, cj = cur / cols;
+        int order[4] = { 0, 1, 2, 3 };
+        for (int a = 3; a > 0; a--) {
+            int b = (int)(hash2(seed, (uint64_t)cur * 4 + a, a, 211) % (uint64_t)(a + 1));
+            int t = order[a]; order[a] = order[b]; order[b] = t;
+        }
+        int advanced = 0;
+        for (int k = 0; k < 4 && !advanced; k++) {
+            int d = order[k];
+            int ni = ci + DX[d], nj = cj + DY[d];
+            if (ni < 0 || ni >= cols || nj < 0 || nj >= rows) continue;
+            int nxt = nj * cols + ni;
+            if (vis[nxt]) continue;
+            vis[nxt] = 1;
+            hasEdge[(size_t)cur * n + nxt] = 1;
+            hasEdge[(size_t)nxt * n + cur] = 1;
+            ea[ne] = cur; eb[ne] = nxt; ne++;
+            stack[sp++] = nxt;
+            advanced = 1;
+        }
+        if (!advanced) sp--;
+    }
+    /* Extra-Kanten für Schleifen (nur zwischen benachbarten Zellen, ohne Duplikate) */
+    for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) {
+        int cur = j * cols + i;
+        if (i + 1 < cols && !hasEdge[(size_t)cur * n + cur + 1] &&
+            hash01(seed, (uint64_t)cur * 2, j, 307) < extraProb) {
+            hasEdge[(size_t)cur * n + cur + 1] = 1;
+            hasEdge[(size_t)(cur + 1) * n + cur] = 1;
+            ea[ne] = cur; eb[ne] = cur + 1; ne++;
+        }
+        if (j + 1 < rows && !hasEdge[(size_t)cur * n + cur + cols] &&
+            hash01(seed, (uint64_t)cur * 2 + 1, j, 311) < extraProb) {
+            hasEdge[(size_t)cur * n + cur + cols] = 1;
+            hasEdge[(size_t)(cur + cols) * n + cur] = 1;
+            ea[ne] = cur; eb[ne] = cur + cols; ne++;
+        }
+    }
+    free(vis); free(hasEdge); free(stack);
+    *outA = ea; *outB = eb; *outN = ne;
 }
-static double mainRoadX3(uint64_t seed, double wy)
+
+/* --- Monster-Spawn-Punkte: random auf Wegkanten -------------------------- */
+static int *buildMinionSpawns(uint64_t seed, const int *nx, const int *ny,
+                              const int *ea, const int *eb, int nEdges, int count)
 {
-    (void)seed;
-    return 4100.0 + 900.0 * sin(wy / 1300.0) + 300.0 * sin(wy / 473.0 + 1.7);
+    int *sp = malloc(sizeof(int) * count * 2);
+    for (int k = 0; k < count; k++) {
+        int e = (int)(hash2(seed, k, 777, 401) % (uint64_t)nEdges);
+        int a = ea[e], b = eb[e];
+        double t = 0.12 + 0.76 * hash01(seed, k, 999, 409);
+        sp[k * 2]     = nx[a] + (int)((nx[b] - nx[a]) * t);
+        sp[k * 2 + 1] = ny[a] + (int)((ny[b] - ny[a]) * t);
+    }
+    return sp;
 }
-static double sideRoadX3(uint64_t seed, double wy, int which)
+
+/* --- BFS-Kürzesterweg Start->Ziel (Helden-Wegpunkte) -------------------- */
+static int *buildRoute(const int *ea, const int *eb, int nEdges,
+                       const int *nx, const int *ny, int nNodes,
+                       int start, int goal, int *outN)
 {
-    (void)seed;
-    return which == 0 ? 1500.0 + 150.0 * sin(wy / 800.0)
-                      : 6700.0 + 150.0 * sin(wy / 800.0 + 2.0);
-}
-
-static void genRiverCrossing(const MG_LayoutDef *L, int cx, int cy, int cs,
-                             uint32_t *px, uint8_t *col, uint32_t *ov)
-{
-    Ctx c = { L, cx, cy, cs, cx * cs, cy * cs, px, col, ov };
-    memset(col, 0, (size_t)cs * cs);
-    if (ov) memset(ov, 0, (size_t)cs * cs * 4);
-    fillGrass(&c);
-
-    stampRiverBand(&c, riverY3, 260);   /* Fluss (Kollision) */
-    stampRoads(&c);                        /* Straßen => Brücken passierbar */
-
-    /* Gebäude entlang der Hauptstraße */
-    for (int wy = 600; wy < L->worldH - 600; wy += 800) {
-        uint64_t key = hash2(L->seed, wy / 800, 0, 419);
-        int mode = (int)(key % 100);
-        int xm = (int)mainRoadX3(L->seed, wy);
-        if (mode < 50) {
-            int side = ((key >> 8) & 1) ? 1 : -1;
-            int off = 500 + (int)((key >> 12) % 3) * 150;
-            int w = (3 + (int)((key >> 16) % 3)) * GRID;
-            int h = (2 + ((key >> 20) % 3)) * GRID;
-            int bx = xm + side * off;
-            bx = (bx / GRID) * GRID;
-            int by = (wy / GRID) * GRID;
-            stampBuilding(&c, bx - (side > 0 ? 0 : w), by, w, h, hash2(L->seed, wy, 0, 421));
-        } else if (mode < 65) {
-            int n = 2 + (int)((key >> 8) % 3);
-            for (int t = 0; t < n; t++) {
-                int ox = (int)((hash01(L->seed, t, wy, 431) - 0.5) * 500);
-                int oy = (int)((hash01(L->seed, wy, t, 433) - 0.5) * 500);
-                stampTree(&c, ((xm + ox) / GRID) * GRID, ((wy + oy) / GRID) * GRID,
-                          55 + (int)(hash01(L->seed, t, t, 439) * 70), hash2(L->seed, t, wy, 443));
+    uint8_t *adj = calloc((size_t)nNodes * nNodes, 1);
+    for (int e = 0; e < nEdges; e++) {
+        adj[(size_t)ea[e] * nNodes + eb[e]] = 1;
+        adj[(size_t)eb[e] * nNodes + ea[e]] = 1;
+    }
+    int *prev = malloc(sizeof(int) * nNodes);
+    uint8_t *seen = calloc(nNodes, 1);
+    int *queue = malloc(sizeof(int) * nNodes);
+    int *path = malloc(sizeof(int) * nNodes);
+    int qh = 0, qt = 0, found = 0;
+    prev[start] = -1; seen[start] = 1; queue[qt++] = start;
+    while (qh < qt) {
+        int cur = queue[qh++];
+        if (cur == goal) { found = 1; break; }
+        for (int v = 0; v < nNodes; v++) {
+            if (adj[(size_t)cur * nNodes + v] && !seen[v]) {
+                seen[v] = 1; prev[v] = cur; queue[qt++] = v;
             }
         }
     }
-
-    /* Teiche in den Quadranten */
-    struct { int x, y, r; } ponds[4] = {
-        { 2000, 2200, 260 }, { 6300, 3600, 220 },
-        { 2400, 12600, 240 }, { 6100, 15200, 280 },
-    };
-    for (int p = 0; p < 4; p++)
-        if (ponds[p].x + 400 >= c.x0 && ponds[p].x - 400 < c.x0 + c.cs &&
-            ponds[p].y + 400 >= c.y0 && ponds[p].y - 400 < c.y0 + c.cs)
-            stampPond(&c, ponds[p].x, ponds[p].y, ponds[p].r, hash2(L->seed, p, 0, 449));
-
-    /* Bäume an den Flussufern */
-    for (int wx = c.x0 - ((c.x0) % 400); wx < c.x0 + c.cs; wx += 400) {
-        uint64_t key = hash2(L->seed, wx / 400, 9, 457);
-        if ((key % 100) < 45) {
-            double ry = riverY3(L->seed, wx);
-            int side = (key >> 8) & 1 ? 1 : -1;
-            int ty = (int)(ry + side * (380 + (key % 200)));
-            stampTree(&c, (wx / GRID) * GRID, (ty / GRID) * GRID,
-                      60 + (int)((key % 70)), hash2(L->seed, wx, 9, 461));
+    int *route = NULL; int n = 0;
+    if (found) {
+        int cur = goal;
+        while (cur != -1) { path[n++] = cur; cur = prev[cur]; }
+        route = malloc(sizeof(int) * n * 2);
+        for (int k = 0; k < n; k++) {          /* path ist goal..start, drehen */
+            int node = path[n - 1 - k];
+            route[k * 2] = nx[node]; route[k * 2 + 1] = ny[node];
         }
     }
-
-    /* Torbögen an den 3 Brückenzufahrten (nordseitig) */
-    if (ov) {
-        int xs[3];
-        xs[0] = (int)sideRoadX3(L->seed, 8200, 0);
-        xs[1] = (int)mainRoadX3(L->seed, 8200);
-        xs[2] = (int)sideRoadX3(L->seed, 8200, 1);
-        for (int g = 0; g < 3; g++) {
-            int ax = (xs[g] / GRID) * GRID;
-            int ay = (int)(riverY3(L->seed, xs[g]) - 260 - 150);
-            if (ax + 200 >= c.x0 && ax - 200 < c.x0 + c.cs &&
-                ay + 200 >= c.y0 && ay - 200 < c.y0 + c.cs)
-                stampArch(&c, ax, ay, 0, hash2(L->seed, g, 1, 463));
-        }
-    }
-    stampRoads(&c);
+    free(adj); free(prev); free(seen); free(queue); free(path);
+    *outN = found ? n : 0;
+    return route;
 }
 
-/* =====================================================================
- * Layout 4: MAZE_GARDENS - verwinkelte Wege, Hecken-Gärten, Teiche
- * ===================================================================== */
-
-static void genMazeGardens(const MG_LayoutDef *L, int cx, int cy, int cs,
-                           uint32_t *px, uint8_t *col, uint32_t *ov)
+/* --- Fluss-Mittellinie (Theme FARM): Schlängelfluss durch die Map ------- */
+static double riverCenterFn(uint64_t seed, double wx, void *ud)
 {
-    Ctx c = { L, cx, cy, cs, cx * cs, cy * cs, px, col, ov };
-    memset(col, 0, (size_t)cs * cs);
-    if (ov) memset(ov, 0, (size_t)cs * cs * 4);
-    fillGrass(&c);
-    stampRoads(&c);
-
-    /* Hecken-Zellen: 400px-Raster; Zellen weit weg von Wegen werden
-     * zu Hecken-Gartenräumen (Struktur im Wirrwarr). */
-    const int H = 400;
-    int cellX1 = (c.x0 / H) * H;
-    for (int hx = cellX1; hx < c.x0 + c.cs; hx += H) {
-        for (int hy = (c.y0 / H) * H; hy < c.y0 + c.cs; hy += H) {
-            int ccx = hx + H / 2, ccy = hy + H / 2;
-            if (ccx < 500 || ccy < 500 || ccx > L->worldW - 500 || ccy > L->worldH - 500) continue;
-            uint64_t key = hash2(L->seed, hx / H, hy / H, 467);
-            /* Mindestabstand zum nächsten Weg */
-            double dmin = 1e30;
-            for (int s = 0; s < L->nSegs; s++) {
-                double d = distToSeg(ccx, ccy, &L->segs[s]);
-                if (d < dmin) dmin = d;
-            }
-            if (dmin > 480 && (key % 100) < 42) {
-                /* Hecke entlang einer Zellkante (auf 100-Grid) */
-                int horiz = (int)((key >> 8) & 1);
-                int hs = 28;
-                if (horiz) {
-                    int fy = ((ccy) / GRID) * GRID;
-                    stampHedgeBlock(&c, (hx / GRID) * GRID, fy - hs / 2, H, hs);
-                } else {
-                    int fx = ((ccx) / GRID) * GRID;
-                    stampHedgeBlock(&c, fx - hs / 2, (hy / GRID) * GRID, hs, H);
-                }
-            } else if (dmin > 480 && (key % 100) < 60) {
-                /* Blumenwiese in der Gartenzelle */
-                stampFlowers(&c, hx + 40, hy + 40, H - 80, H - 80, key);
-            }
-        }
-    }
-
-    /* Teiche + vereinzelte Bäume */
-    const int P = 1200;
-    for (int pxx = (c.x0 / P) * P; pxx < c.x0 + c.cs; pxx += P) {
-        for (int pyy = (c.y0 / P) * P; pyy < c.y0 + c.cs; pyy += P) {
-            uint64_t key = hash2(L->seed, pxx / P, pyy / P, 479);
-            int ccx = pxx + P / 2, ccy = pyy + P / 2;
-            if (ccx < 600 || ccy < 600 || ccx > L->worldW - 600 || ccy > L->worldH - 600) continue;
-            if ((key % 100) < 16)
-                stampPond(&c, (ccx / GRID) * GRID, (ccy / GRID) * GRID,
-                          120 + (int)((key % 140)), hash2(L->seed, pxx, pyy, 487));
-            else if ((key % 100) < 30) {
-                stampTree(&c, ((ccx + 200) / GRID) * GRID, ((ccy - 150) / GRID) * GRID,
-                          60 + (int)((key % 60)), hash2(L->seed, pxx, pyy, 491));
-            }
-        }
-    }
-
-    /* Torbögen an den 4 Stadttore (Weg-Startpunkten) */
-    if (ov) {
-        struct { int x, y, horiz; } gates[4] = {
-            { 4100, 300, 0 }, { 4100, 7900, 0 }, { 300, 4100, 1 }, { 7900, 4100, 1 },
-        };
-        for (int g = 0; g < 4; g++)
-            if (gates[g].x + 250 >= c.x0 && gates[g].x - 250 < c.x0 + c.cs &&
-                gates[g].y + 250 >= c.y0 && gates[g].y - 250 < c.y0 + c.cs)
-                stampArch(&c, gates[g].x, gates[g].y, gates[g].horiz, hash2(L->seed, g, 2, 499));
-    }
-    stampRoads(&c);
+    const MG_LayoutDef *L = (const MG_LayoutDef *)ud;
+    double phase = (double)(seed % 1000) * 0.0063;
+    return L->worldH * 0.5 + sin(wx * 0.0009 + phase) * (L->worldH * 0.09);
 }
 
-/* =====================================================================
- * Layout 5: CROSSROADS_KEEP - ummauerte Anlage, 4 Zufahrten, Markt
- * ===================================================================== */
-
-static void genCrossroadsKeep(const MG_LayoutDef *L, int cx, int cy, int cs,
-                              uint32_t *px, uint8_t *col, uint32_t *ov)
+/* --- Wege entlang des Node-Graphen -------------------------------------- */
+static void stampRoadEdges(Ctx *c)
 {
-    Ctx c = { L, cx, cy, cs, cx * cs, cy * cs, px, col, ov };
-    memset(col, 0, (size_t)cs * cs);
-    if (ov) memset(ov, 0, (size_t)cs * cs * 4);
-    fillGrass(&c);
-
-    /* Umschließende Mauer mit 4 Toren */
-    stampWallRect(&c, 2500, 2500, 3200, 3200, 48, 15);
-    stampRoads(&c);   /* 4 Zufahrten durch die Tore (cleart Kollision) */
-
-    /* Keep (Hauptgebäude) + Kasernen im Innenhof */
-    stampBuilding(&c, 3500, 3750, 1200, 700, hash2(L->seed, 1, 0, 503));
-    stampBuilding(&c, 2900, 2900, 500, 350, hash2(L->seed, 2, 0, 509));
-    stampBuilding(&c, 4800, 4950, 500, 350, hash2(L->seed, 3, 0, 511));
-    stampWell(&c, 4100, 4100);
-
-    /* Innenhöfe: Gärten in den Ecken */
-    struct { int x, y; } gyards[4] = { { 2800, 2800 }, { 5000, 2800 }, { 2800, 5000 }, { 5000, 5000 } };
-    for (int g = 0; g < 4; g++) {
-        stampGarden(&c, gyards[g].x, gyards[g].y, 400, 300, hash2(L->seed, g, 5, 521));
-        stampFenceLine(&c, gyards[g].x, gyards[g].y, gyards[g].x + 400, gyards[g].y);
-        stampFenceLine(&c, gyards[g].x, gyards[g].y + 300, gyards[g].x + 400, gyards[g].y + 300);
+    const MG_LayoutDef *L = c->L;
+    for (int e = 0; e < L->nEdges; e++) {
+        MG_RoadSeg s;
+        s.x1 = L->nodeX[L->edgeA[e]]; s.y1 = L->nodeY[L->edgeA[e]];
+        s.x2 = L->nodeX[L->edgeB[e]]; s.y2 = L->nodeY[L->edgeB[e]];
+        stampRoadSeg(c, &s);
     }
+}
 
-    /* Markt vor den Toren: Standläuse, Kisten, Karren, Fässer */
-    struct { int x, y; } markets[4] = { { 4100, 2100 }, { 4100, 6100 }, { 2100, 4100 }, { 6100, 4100 } };
-    for (int m = 0; m < 4; m++) {
-        uint64_t key = hash2(L->seed, m, 7, 541);
-        for (int t = 0; t < 3; t++) {
-            int ox = (int)((hash01(L->seed, t, m, 547) - 0.5) * 900);
-            int oy = (int)((hash01(L->seed, m, t, 557) - 0.5) * 900);
-            int sx = ((markets[m].x + ox) / GRID) * GRID;
-            int sy = ((markets[m].y + oy) / GRID) * GRID;
-            if ((m == 0 || m == 1)) { /* östlich/westlich: Straße läuft horizontal */
-                stampStall(&c, sx, sy, 140, 100, (int)(key % 4) + t);
-            } else {
-                stampStall(&c, sx, sy, 100, 140, (int)(key % 4) + t);
+/* --- Torbögen an Nodes (Overlay), orientiert entlang der dominanten Kante -- */
+static void stampNodeArches(Ctx *c)
+{
+    const MG_LayoutDef *L = c->L;
+    for (int k = 0; k < L->nNodes; k++) {
+        if (hash2(L->seed, k, (uint64_t)k * 31 + 7, 509) % 3 != 0) continue;
+        int x = L->nodeX[k], y = L->nodeY[k];
+        if (x + 400 < c->x0 || x - 400 >= c->x0 + c->cs ||
+            y + 400 < c->y0 || y - 400 >= c->y0 + c->cs) continue;
+        int dx = 0, dy = 0;
+        for (int e = 0; e < L->nEdges; e++) {
+            int a = L->edgeA[e], b = L->edgeB[e];
+            if (a == k || b == k) {
+                dx += L->nodeX[b] - L->nodeX[a];
+                dy += L->nodeY[b] - L->nodeY[a];
             }
-            if (t == 0) stampCrate(&c, sx + 180, sy + 40, 60);
-            if (t == 1) stampBarrel(&c, sx - 160, sy + 120, 16);
         }
-        if (m == 0) stampCart(&c, markets[m].x - 400, markets[m].y + 300, 1, key);
-        if (m == 2) stampCart(&c, markets[m].x + 300, markets[m].y - 400, 0, key);
+        int horiz = (abs(dx) >= abs(dy));   /* O/W-dominant -> Bogen spannt N/S */
+        stampArch(c, x, y, horiz, hash2(L->seed, k, 9, 511));
     }
+}
 
-    /* Eck-Waldgruppen + Außen-Farms */
-    struct { int x, y; } corners[4] = { { 900, 900 }, { 7300, 900 }, { 900, 7300 }, { 7300, 7300 } };
-    for (int k = 0; k < 4; k++) {
-        uint64_t key = hash2(L->seed, k, 11, 563);
-        int n = 6 + (int)(key % 6);
+/* --- Deko pro Grid-Zelle, themenabhängig -------------------------------- */
+static const int THEME_MODES[5][4] = {
+    [THEME_VILLAGE] = { 0, 1, 2, 3 },   /* Dorf, Hof, Hain, Feld */
+    [THEME_CITY]    = { 0, 4, 0, 5 },   /* Gebäude, Markt, Ruine/Mauer */
+    [THEME_FARM]    = { 1, 3, 2, 1 },   /* Hof, Feld, Hain */
+    [THEME_GARDEN]  = { 6, 1, 2, 6 },   /* Hecken Garten, Hof, Hain */
+    [THEME_RUIN]    = { 5, 5, 0, 2 },   /* Ruinenmauern, Dorf, Hain */
+};
+
+static int pickCellMode(int theme, uint64_t seed, int cell)
+{
+    const int *modes = THEME_MODES[theme];
+    return modes[hash2(seed, (uint64_t)cell, (uint64_t)cell * 7 + 3, 401) % 4];
+}
+
+/* Dekoriert eine Grid-Zelle (map-lokal, [x1,y1)..[x2,y2)).
+   Wege werden SPÄTER gestempelt und schneiden durch die Deko. */
+static void decorateCellMode(Ctx *c, int theme, int mode,
+                            int x1, int y1, int x2, int y2, int i, int j)
+{
+    uint64_t seed = c->L->seed;
+    int bx1 = x1 + 150, by1 = y1 + 150, bx2 = x2 - 150, by2 = y2 - 150;
+    if (bx2 - bx1 < 300 || by2 - by1 < 300) return;
+    double bw = bx2 - bx1, bh = by2 - by1;
+    switch (mode) {
+    case 0: {  /* Dorf-Cluster: Gebäude + Karren +Brunnen + Blumen */
+        int n = 2 + (int)(hash01(seed, i, j, 149) * 3);
         for (int t = 0; t < n; t++) {
-            int ox = (int)((hash01(L->seed, t, k, 569) - 0.5) * 1100);
-            int oy = (int)((hash01(L->seed, k, t, 571) - 0.5) * 1100);
-            stampTree(&c, ((corners[k].x + ox) / GRID) * GRID, ((corners[k].y + oy) / GRID) * GRID,
-                      55 + (int)(hash01(L->seed, t, t, 577) * 80), hash2(L->seed, t, k, 587));
+            int w = (3 + (int)(hash01(seed, t * 3, i, 151) * 4)) * GRID;
+            int h = (3 + (int)(hash01(seed, t * 5, j, 157) * 4)) * GRID;
+            if ((int)bw < w || (int)bh < h) continue;
+            int px_ = bx1 + (int)(hash01(seed, t, t + i, 163) * bw);
+            int py_ = by1 + (int)(hash01(seed, j + t, t, 167) * bh);
+            px_ = (px_ / GRID) * GRID; py_ = (py_ / GRID) * GRID;
+            stampBuilding(c, px_, py_, w, h, hash2(seed, t, px_ + py_, 173));
         }
-        /* Farm zwischen Eckwald und Mauer */
-        int fx = corners[k].x < 4100 ? 1500 : 6300;
-        int fy = corners[k].y < 4100 ? 1500 : 6300;
-        if (k == 0 || k == 3) {
-            stampGarden(&c, fx, fy, 500, 400, hash2(L->seed, k, 13, 589));
-            stampFenceLine(&c, fx, fy, fx + 500, fy);
-            stampFenceLine(&c, fx, fy + 400, fx + 500, fy + 400);
-            stampFenceLine(&c, fx, fy, fx, fy + 400);
-            stampFenceLine(&c, fx + 500, fy, fx + 500, fy + 400);
-            stampHay(&c, fx + 600, fy + 100, 200, 150);
+        if (hash01(seed, i * 7, j * 13, 179) < 0.5)
+            stampCart(c, ((bx1 + bx2) / 2 / GRID) * GRID, ((by1 + by2) / 2 / GRID) * GRID,
+                      (int)(hash01(seed, i, j, 181) * 2), hash2(seed, i, j, 191));
+        if (hash01(seed, i * 3, j * 5, 183) < 0.4)
+            stampWell(c, ((bx1 + bx2) / 2 / GRID) * GRID, ((by1 + by2) / 2 / GRID) * GRID);
+        if (hash01(seed, i * 11, j * 17, 187) < 0.5)
+            stampFlowers(c, bx1, by1, (int)bw / 2, (int)bh / 2, hash2(seed, i, j, 189));
+        break;
+    }
+    case 1: {  /* Hof: Garten + Zaun + Scheune + Heu */
+        int gw = 5 * GRID, gh = 4 * GRID;
+        if ((int)bw < gw + 4 * GRID || (int)bh < gh + 3 * GRID) break;
+        int gx = bx1 + (int)(hash01(seed, i, j, 193) * (bw - gw));
+        int gy = by1 + (int)(hash01(seed, j, i, 197) * (bh - gh));
+        gx = (gx / GRID) * GRID; gy = (gy / GRID) * GRID;
+        stampGarden(c, gx, gy, gw, gh, hash2(seed, gx, gy, 199));
+        stampFenceLine(c, gx, gy, gx + gw, gy);
+        stampFenceLine(c, gx, gy + gh, gx + gw, gy + gh);
+        stampFenceLine(c, gx, gy, gx, gy + gh);
+        stampFenceLine(c, gx + gw, gy, gx + gw, gy + gh);
+        int bw2 = 4 * GRID, bh2 = 3 * GRID;
+        stampBuilding(c, bx1, by2 - bh2 - GRID, bw2, bh2, hash2(seed, gx, gy, 211));
+        if (hash01(seed, i, j, 223) < 0.6)
+            stampHay(c, gx + gw + GRID, gy, 3 * GRID, 2 * GRID);
+        break;
+    }
+    case 2: {  /* Hain: Baumgruppe + ggf. Teich + Geröll */
+        int n = 4 + (int)(hash01(seed, i, j, 227) * 5);
+        for (int t = 0; t < n; t++) {
+            int tx = bx1 + (int)(hash01(seed, t * 11, i, 229) * bw);
+            int ty = by1 + (int)(hash01(seed, t * 13, j, 233) * bh);
+            stampTree(c, (tx / GRID) * GRID, (ty / GRID) * GRID,
+                      55 + (int)(hash01(seed, t, tx, 239) * 75), hash2(seed, t, ty, 241));
         }
+        if (hash01(seed, i * 3, j * 5, 251) < 0.35)
+            stampPond(c, (bx1 + bx2) / 2, (by1 + by2) / 2,
+                      140 + (int)(hash01(seed, i, j, 257) * 160), hash2(seed, i, j, 263));
+        stampRubble(c, (bx1 + bx2) / 2, by1, 5, hash2(seed, i, j, 269));
+        break;
     }
-
-    /* Torbögen über die 4 Zufahrten (Overlay) */
-    if (ov) {
-        struct { int x, y, horiz; } gates[4] = {
-            { 4100, 2500, 0 }, { 4100, 5700, 0 }, { 2500, 4100, 1 }, { 5700, 4100, 1 },
-        };
-        for (int g = 0; g < 4; g++)
-            if (gates[g].x + 250 >= c.x0 && gates[g].x - 250 < c.x0 + c.cs &&
-                gates[g].y + 250 >= c.y0 && gates[g].y - 250 < c.y0 + c.cs)
-                stampArch(&c, gates[g].x, gates[g].y, gates[g].horiz, hash2(L->seed, g, 17, 593));
+    case 3: {  /* Feld: lange Beete + Zaun + vereinzelte Bäume */
+        int rows = 2 + (int)(hash01(seed, i, j, 271) * 2);
+        for (int t = 0; t < rows; t++) {
+            int gy = by1 + t * 3 * GRID + GRID;
+            if (gy + 2 * GRID > by2) break;
+            stampGarden(c, bx1, gy, (int)bw, 2 * GRID, hash2(seed, t, i, 277));
+        }
+        stampFenceLine(c, bx1, by1, bx2, by1);
+        stampFenceLine(c, bx1, by2, bx2, by2);
+        if (hash01(seed, i, j, 281) < 0.5)
+            stampTree(c, ((bx1 + bx2) / 2 / GRID) * GRID, ((by1 + by2) / 2 / GRID) * GRID,
+                      90, hash2(seed, i, j, 283));
+        break;
     }
-    stampRoads(&c);
+    case 4: {  /* Markt: Stände + Kisten + Fässer + Brunnen */
+        int nStalls = 3 + (int)(hash01(seed, i, j, 293) * 3);
+        for (int t = 0; t < nStalls; t++) {
+            int w = (3 + (int)(hash01(seed, t, i, 297) * 3)) * GRID;
+            int h = 2 * GRID;
+            if ((int)bw < w) continue;
+            int sx = bx1 + (int)(hash01(seed, t * 7, j, 301) * (bw - w));
+            int sy = by1 + (int)(hash01(seed, t * 11, i, 303) * (bh - h));
+            sx = (sx / GRID) * GRID; sy = (sy / GRID) * GRID;
+            stampStall(c, sx, sy, w, h, (int)(hash2(seed, t, sx, 305) % 4));
+        }
+        for (int t = 0; t < 6; t++) {
+            int cx2 = bx1 + (int)(hash01(seed, t * 13, i + j, 313) * bw);
+            int cy2 = by1 + (int)(hash01(seed, t * 17, i - j, 317) * bh);
+            if (t % 2) stampCrate(c, cx2, cy2, 20 + (int)(hash01(seed, t, t, 319) * 20));
+            else stampBarrel(c, cx2, cy2, 18);
+        }
+        if (hash01(seed, i * 5, j * 7, 321) < 0.5)
+            stampWell(c, ((bx1 + bx2) / 2 / GRID) * GRID, ((by1 + by2) / 2 / GRID) * GRID);
+        break;
+    }
+    case 5: {  /* Ruine: Mauerwerk mit Tor + Geröll + Kisten */
+        int w = (6 + (int)(hash01(seed, i, j, 331) * 6)) * GRID;
+        int h = (5 + (int)(hash01(seed, j, i, 333) * 5)) * GRID;
+        if ((int)bw >= w && (int)bh >= h) {
+            int rx = bx1 + (int)(hash01(seed, i * 3, j, 337) * (bw - w));
+            int ry = by1 + (int)(hash01(seed, j * 3, i, 339) * (bh - h));
+            rx = (rx / GRID) * GRID; ry = (ry / GRID) * GRID;
+            int gate = (int)(hash2(seed, i, j, 341) % 4);
+            stampWallRect(c, rx, ry, w, h, 2, gate);
+        }
+        stampRubble(c, bx1 + (int)(bw * 0.25), by1 + (int)(bh * 0.25), 8, hash2(seed, i, j, 343));
+        stampRubble(c, bx1 + (int)(bw * 0.75), by1 + (int)(bh * 0.75), 8, hash2(seed, j, i, 347));
+        for (int t = 0; t < 4; t++) {
+            int cx2 = bx1 + (int)(hash01(seed, t * 19, i, 349) * bw);
+            int cy2 = by1 + (int)(hash01(seed, t * 23, j, 351) * bh);
+            stampCrate(c, cx2, cy2, 20 + (int)(hash01(seed, t, t, 353) * 24));
+        }
+        break;
+    }
+    case 6: {  /* Hecken-Garten: Heckenblöcke + Blumen + Beete */
+        int n = 2 + (int)(hash01(seed, i, j, 359) * 2);
+        for (int t = 0; t < n; t++) {
+            int w = (4 + (int)(hash01(seed, t, i, 361) * 5)) * GRID;
+            int h = (3 + (int)(hash01(seed, t, j, 363) * 4)) * GRID;
+            if ((int)bw < w || (int)bh < h) continue;
+            int hx = bx1 + (int)(hash01(seed, t * 3, i + t, 367) * (bw - w));
+            int hy = by1 + (int)(hash01(seed, t * 5, j + t, 369) * (bh - h));
+            hx = (hx / GRID) * GRID; hy = (hy / GRID) * GRID;
+            stampHedgeBlock(c, hx, hy, w, h);
+        }
+        if (hash01(seed, i * 7, j * 11, 371) < 0.7)
+            stampFlowers(c, bx1, by1, (int)bw, (int)bh / 2, hash2(seed, i, j, 373));
+        if (hash01(seed, i * 13, j * 17, 377) < 0.5) {
+            int gw = 4 * GRID, gh = 3 * GRID;
+            if ((int)bw >= gw && (int)bh >= gh) {
+                int gx = bx1 + (int)(hash01(seed, i, j, 379) * (bw - gw));
+                int gy = by1 + (int)(hash01(seed, j, i, 381) * (bh - gh));
+                stampGarden(c, gx, gy, gw, gh, hash2(seed, gx, gy, 383));
+            }
+        }
+        break;
+    }
+    }
+    (void)theme;
 }
 
-/* =====================================================================
- * Weg-Netz-Aufbau (deterministisch, bei MG_Init)
- * ===================================================================== */
-
-static MG_RoadSeg *segsGrid(int *n)
+/* --- Generischer Chunk-Generator (für alle funktionalen Layouts) ---------- */
+static void genFunctional(const MG_LayoutDef *L, int cx, int cy, int cs,
+                          uint32_t *px, uint8_t *col, uint32_t *ov)
 {
-    *n = 10;
-    MG_RoadSeg *s = malloc(sizeof(MG_RoadSeg) * 10);
-    for (int i = 0; i < 5; i++) { s[i] = (MG_RoadSeg){ 500 + 1600 * i, 0, 500 + 1600 * i, 8192 }; }
-    for (int j = 0; j < 5; j++) { s[5 + j] = (MG_RoadSeg){ 0, 500 + 1600 * j, 8192, 500 + 1600 * j }; }
-    return s;
+    Ctx c = { L, cx, cy, cs, cx * cs, cy * cs, px, col, ov };
+    memset(col, 1, (size_t)cs * cs);          /* Default: alles unpassierbar */
+    if (ov) memset(ov, 0, (size_t)cs * cs * 4);
+    fillGrass(&c);
+    if (L->theme == THEME_FARM) stampRiverBand(&c, riverCenterFn, 280, (void *)L);
+
+    /* Deko pro Grid-Zelle */
+    int cols = L->cols, rows = L->rows;
+    int cw = L->worldW / cols, chh = L->worldH / rows;
+    for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) {
+        int x1 = i * cw, x2 = (i == cols - 1) ? L->worldW : (i + 1) * cw;
+        int y1 = j * chh, y2 = (j == rows - 1) ? L->worldH : (j + 1) * chh;
+        if (x2 <= c.x0 || x1 >= c.x0 + cs || y2 <= c.y0 || y1 >= c.y0 + cs) continue;
+        int k = j * cols + i;
+        decorateCellMode(&c, L->theme, pickCellMode(L->theme, L->seed, k),
+                         x1, y1, x2, y2, i, j);
+    }
+
+    /* Wege entlang aller Graph-Kanten (setzen Collision auf 0) */
+    stampRoadEdges(&c);
+
+    /* Knoten-Plätze (Start/Ziel größer) */
+    for (int k = 0; k < L->nNodes; k++) {
+        int x = L->nodeX[k], y = L->nodeY[k];
+        if (x + 500 < c.x0 || x - 500 >= c.x0 + cs ||
+            y + 500 < c.y0 || y - 500 >= c.y0 + cs) continue;
+        int r = 300 + (int)(hash2(L->seed, k, 31, 503) % 80);
+        if (k == L->startNode || k == L->goalNode) r = 430;
+        stampRoadDisc(&c, x, y, r);
+    }
+
+    /* Torbögen (Overlay) */
+    if (ov) stampNodeArches(&c);
 }
 
-static MG_RoadSeg *segsRing(int *n)
-{
-    *n = 3 * 48 + 8;
-    MG_RoadSeg *s = malloc(sizeof(MG_RoadSeg) * (size_t)(*n));
-    int idx = 0;
-    const int R[3] = { 1000, 2200, 3400 };
-    for (int k = 0; k < 3; k++) {
-        for (int i = 0; i < 48; i++) {
-            double a0 = i * 2.0 * M_PI / 48.0, a1 = (i + 1) * 2.0 * M_PI / 48.0;
-            s[idx++] = (MG_RoadSeg){
-                (int)(4100 + cos(a0) * R[k]), (int)(4100 + sin(a0) * R[k]),
-                (int)(4100 + cos(a1) * R[k]), (int)(4100 + sin(a1) * R[k]) };
-        }
-    }
-    for (int i = 0; i < 8; i++) {
-        double a = i * M_PI / 4.0;
-        s[idx++] = (MG_RoadSeg){
-            (int)(4100 + cos(a) * 500), (int)(4100 + sin(a) * 500),
-            (int)(4100 + cos(a) * 3950), (int)(4100 + sin(a) * 3950) };
-    }
-    return s;
-}
+/* --- Layout-Registry: 5 funktionale Parameter-Sätze ----------------------- */
+typedef struct {
+    const char *name;
+    int worldW, worldH;
+    int cols, rows;
+    double jitter, extraProb;
+    int theme;
+    uint64_t seed;
+} MG_LayoutSpec;
 
-static MG_RoadSeg *segsRiver(int *n)
-{
-    int cap = 512; *n = 0;
-    MG_RoadSeg *s = malloc(sizeof(MG_RoadSeg) * cap);
-    /* Hauptstraße (mäandernd, vertikal) */
-    double prevX = mainRoadX3(0, 300);
-    for (double wy = 300; wy <= 16100; wy += 100) {
-        double x = mainRoadX3(0, wy);
-        if (*n < cap) s[(*n)++] = (MG_RoadSeg){ (int)prevX, (int)(wy - 100), (int)x, (int)wy };
-        prevX = x;
-    }
-    /* 2 side Roads (nord-süd, seitlich) */
-    for (int which = 0; which < 2; which++) {
-        prevX = sideRoadX3(0, 300, which);
-        for (double wy = 300; wy <= 16100; wy += 200) {
-            double x = sideRoadX3(0, wy, which);
-            if (*n < cap) s[(*n)++] = (MG_RoadSeg){ (int)prevX, (int)(wy - 200), (int)x, (int)wy };
-            prevX = x;
-        }
-    }
-    /* 2 Querstraßen (ost-west, an den Ufern) */
-    for (int which = 0; which < 2; which++) {
-        double baseY = which == 0 ? 2500 : 14000;
-        double prevY = baseY + 120 * sin(300 / 700.0 + which);
-        for (double wx = 300; wx <= 7900; wx += 200) {
-            double y = baseY + 120 * sin(wx / 700.0 + which);
-            if (*n < cap) s[(*n)++] = (MG_RoadSeg){ (int)(wx - 200), (int)prevY, (int)wx, (int)y };
-            prevY = y;
-        }
-    }
-    return s;
-}
-
-/* Verzierter Weg-Wirrwarm für MAZE_GARDENS: orthogonaler Random-Walk
- * vom Stadttor zur Mapmitte, auf 100px-Raster snapped. */
-static MG_RoadSeg *segsMazeWalk(uint64_t seed, int sx, int sy, int tx, int ty, int worldW, int worldH, int *n)
-{
-    (void)worldH;
-    const int CELL = 512;
-    int cells = worldW / CELL;
-    uint8_t *vis = calloc((size_t)cells * cells, 1);
-    int cap = 96;
-    MG_RoadSeg *s = malloc(sizeof(MG_RoadSeg) * cap);
-    int x = ((sx / GRID) * GRID), y = ((sy / GRID) * GRID);
-    int cx = x / CELL, cy = y / CELL;
-    vis[cy * cells + cx] = 1;
-    int px_ = x, py_ = y;
-    *n = 0;
-    for (int step = 0; step < 60; step++) {
-        int dx = tx - x, dy = ty - y;
-        /* Zielachse primär, mit gelegentlichem seitlichem Jitter */
-        int primV = (dy < 0) ? 0 : (dy > 0) ? 2 : -1;
-        int primH = (dx < 0) ? 3 : (dx > 0) ? 1 : -1;
-        uint64_t jr = hash2(seed, step, x + y, 601);
-        int dirs[4]; int nd = 0;
-        if (primV >= 0) dirs[nd++] = primV;
-        if (primH >= 0) dirs[nd++] = primH;
-        if ((jr >> 8) % 4 == 0 && nd < 4) { dirs[nd++] = (int)((jr >> 16) % 4); }
-        int moved = 0;
-        for (int di = 0; di < nd && !moved; di++) {
-            int d = dirs[di];
-            int nx = x + (d == 1 ? 1 : d == 3 ? -1 : 0);
-            int ny = y + (d == 2 ? 1 : d == 0 ? -1 : 0);
-            if (nx < 1 || ny < 1 || nx >= cells - 1 || ny >= cells - 1) continue;
-            if (vis[ny * cells + nx]) continue;
-            vis[ny * cells + nx] = 1;
-            int oldx __attribute__((unused)) = x, oldy __attribute__((unused)) = y;
-            x = nx * CELL; y = ny * CELL;
-            /* auf 100-Grid snapen */
-            int sxp = ((x + GRID / 2) / GRID) * GRID;
-            int syp = ((y + GRID / 2) / GRID) * GRID;
-            if (*n < cap) s[(*n)++] = (MG_RoadSeg){ px_, py_, sxp, syp };
-            px_ = sxp; py_ = syp;
-            moved = 1;
-        }
-        if (!moved) break;
-        if (hypot(x - tx, y - ty) < 1200) break;
-    }
-    free(vis);
-    return s;
-}
-
-static int *pairsFromSegs(const MG_RoadSeg *s, int n, int *outN, int every)
-{
-    int cap = n / every + 2;
-    int *p = malloc(sizeof(int) * cap * 2);
-    int k = 0;
-    for (int i = 0; i < n; i += every) {
-        p[k * 2] = s[i].x1; p[k * 2 + 1] = s[i].y1; k++;
-    }
-    *outN = k;
-    return p;
-}
+static const MG_LayoutSpec LAYOUT_SPECS[] = {
+    { "Village Vale",    8192,  8192, 4, 4, 0.28, 0.12, THEME_VILLAGE, 0x56494E47455601ULL },
+    { "City Blocks",     8192,  8192, 6, 6, 0.16, 0.30, THEME_CITY,    0x43495459424C02ULL },
+    { "River Marches",   8192, 16384, 4, 8, 0.30, 0.10, THEME_FARM,    0x524956455203ULL },
+    { "Hedge Labyrinth", 8192,  8192, 8, 8, 0.20, 0.45, THEME_GARDEN,  0x4845444704ULL },
+    { "Keep Lands",      8192,  8192, 3, 3, 0.12, 0.05, THEME_RUIN,    0x4B45455005ULL },
+};
 
 int MG_Layouts_Init(void)
 {
     g_nLayouts = 0;
-
-    /* ---- Layout 0: Grid Village ---- */
-    {
-        int n; MG_RoadSeg *segs = segsGrid(&n);
-        int *spawns = malloc(sizeof(int) * 8 * 2);
-        int si = 0;
-        int pts[8][2] = { {500,500},{2100,500},{3700,500},{500,2100},
-                           {2100,2100},{3700,2100},{5300,3700},{6900,5300} };
-        for (int i = 0; i < 8; i++) { spawns[si*2] = pts[i][0]; spawns[si*2+1] = pts[i][1]; si++; }
-        int *route = malloc(sizeof(int) * 8 * 2);
-        int rp[8][2] = { {500,500},{2100,500},{2100,2100},{3700,2100},
-                          {3700,3700},{5300,3700},{5300,5300},{6900,5300} };
-        for (int i = 0; i < 8; i++) { route[i*2] = rp[i][0]; route[i*2+1] = rp[i][1]; }
-        g_layouts[0] = (MG_LayoutDef){
-            .name = "Grid Village", .worldW = 8192, .worldH = 8192,
-            .originX = 0, .originY = 0, .seed = 0x4756944C5F5ULL,
-            .usesOverlay = 1, .segs = segs, .nSegs = n,
-            .spawns = spawns, .nSpawns = 8, .route = route, .nRoute = 8,
-            .generate = genGridVillage,
+    int nSpecs = (int)(sizeof(LAYOUT_SPECS) / sizeof(LAYOUT_SPECS[0]));
+    for (int m = 0; m < nSpecs && g_nLayouts < 5; m++) {
+        const MG_LayoutSpec *sp = &LAYOUT_SPECS[m];
+        MG_LayoutDef *L = &g_layouts[g_nLayouts];
+        int nNodes = sp->cols * sp->rows;
+        int *nx, *ny, *ea, *eb; int ne;
+        buildNodePositions(sp->seed, sp->cols, sp->rows,
+                           sp->worldW, sp->worldH, sp->jitter, &nx, &ny);
+        buildEdges(sp->seed, sp->cols, sp->rows, sp->extraProb, &ea, &eb, &ne);
+        int start = 0, goal = nNodes - 1;
+        int nMinionSpawns = 16;
+        int *minionSp = buildMinionSpawns(sp->seed, nx, ny, ea, eb, ne, nMinionSpawns);
+        int *spawns = malloc(sizeof(int) * (2 + nMinionSpawns) * 2);
+        spawns[0] = nx[start]; spawns[1] = ny[start];
+        spawns[2] = nx[goal];  spawns[3] = ny[goal];
+        memcpy(spawns + 4, minionSp, sizeof(int) * nMinionSpawns * 2);
+        free(minionSp);
+        int nRoute = 0;
+        int *route = buildRoute(ea, eb, ne, nx, ny, nNodes, start, goal, &nRoute);
+        *L = (MG_LayoutDef){
+            .name = sp->name,
+            .worldW = sp->worldW, .worldH = sp->worldH,
+            .originX = (m % 4) * 1000000, .originY = (m / 4) * 1000000,
+            .seed = sp->seed, .usesOverlay = 1,
+            .cols = sp->cols, .rows = sp->rows,
+            .jitter = sp->jitter, .extraProb = sp->extraProb, .theme = sp->theme,
+            .nodeX = nx, .nodeY = ny, .edgeA = ea, .edgeB = eb,
+            .nNodes = nNodes, .nEdges = ne,
+            .startNode = start, .goalNode = goal,
+            .spawns = spawns, .nSpawns = 2 + nMinionSpawns,
+            .route = route, .nRoute = nRoute,
+            .generate = genFunctional,
         };
         g_nLayouts++;
     }
-
-    /* ---- Layout 1: Ring City ---- */
-    {
-        int n; MG_RoadSeg *segs = segsRing(&n);
-        int *spawns = malloc(sizeof(int) * 8 * 2);
-        for (int i = 0; i < 8; i++) {
-            double a = i * M_PI / 4.0;
-            spawns[i*2] = ((int)(4100 + cos(a) * 1000) / GRID) * GRID;
-            spawns[i*2+1] = ((int)(4100 + sin(a) * 1000) / GRID) * GRID;
-        }
-        int *route = malloc(sizeof(int) * 6 * 2);
-        int rp[6][2] = { {7500,4100},{4100,600},{600,4100},{4100,2100},{3100,4100},{4100,4100} };
-        for (int i = 0; i < 6; i++) { route[i*2] = rp[i][0]; route[i*2+1] = rp[i][1]; }
-        g_layouts[1] = (MG_LayoutDef){
-            .name = "Ring City", .worldW = 8192, .worldH = 8192,
-            .originX = 32768, .originY = 0, .seed = 0x52494E47ULL,
-            .usesOverlay = 1, .segs = segs, .nSegs = n,
-            .spawns = spawns, .nSpawns = 8, .route = route, .nRoute = 6,
-            .generate = genRingCity,
-        };
-        g_nLayouts++;
-    }
-
-    /* ---- Layout 2: River Crossing ---- */
-    {
-        int n; MG_RoadSeg *segs = segsRiver(&n);
-        int *spawns = malloc(sizeof(int) * 8 * 2);
-        int ys[5] = { 1500, 4100, 8200, 12000, 15500 };
-        for (int i = 0; i < 5; i++) {
-            spawns[i*2] = ((int)mainRoadX3(0, ys[i]) / GRID) * GRID;
-            spawns[i*2+1] = ys[i];
-        }
-        spawns[5*2] = ((int)sideRoadX3(0, 8200, 0) / GRID) * GRID; spawns[5*2+1] = 8200;
-        spawns[6*2] = ((int)sideRoadX3(0, 8200, 1) / GRID) * GRID; spawns[6*2+1] = 8200;
-        spawns[7*2] = 4100; spawns[7*2+1] = 2500;
-        int *route = malloc(sizeof(int) * 8 * 2);
-        int ryp[8] = { 15500, 12000, 8200, 8200, 4100, 4100, 1500, 300 };
-        for (int i = 0; i < 8; i++) {
-            route[i*2] = ((int)mainRoadX3(0, ryp[i]) / GRID) * GRID;
-            route[i*2+1] = ryp[i];
-        }
-        g_layouts[2] = (MG_LayoutDef){
-            .name = "River Crossing", .worldW = 8192, .worldH = 16384,
-            .originX = 65536, .originY = 0, .seed = 0x52495652ULL,
-            .usesOverlay = 1, .segs = segs, .nSegs = n,
-            .spawns = spawns, .nSpawns = 8, .route = route, .nRoute = 8,
-            .generate = genRiverCrossing,
-        };
-        g_nLayouts++;
-    }
-
-    /* ---- Layout 3: Maze Gardens ---- */
-    {
-        int cap = 512; int total = 0;
-        MG_RoadSeg *all = malloc(sizeof(MG_RoadSeg) * cap);
-        int gates[4][2] = { {4100, 300}, {4100, 7900}, {300, 4100}, {7900, 4100} };
-        for (int g = 0; g < 4; g++) {
-            int n = 0;
-            MG_RoadSeg *w = segsMazeWalk(0x4D415A7EULL + g, gates[g][0], gates[g][1], 4100, 4100, 8192, 8192, &n);
-            for (int i = 0; i < n && total < cap; i++) all[total++] = w[i];
-            free(w);
-        }
-        int *spawns = malloc(sizeof(int) * 4 * 2);
-        for (int g = 0; g < 4; g++) { spawns[g*2] = gates[g][0]; spawns[g*2+1] = gates[g][1]; }
-        int rn;
-        int *route = pairsFromSegs(all, total, &rn, 6);
-        g_layouts[3] = (MG_LayoutDef){
-            .name = "Maze Gardens", .worldW = 8192, .worldH = 8192,
-            .originX = 98304, .originY = 0, .seed = 0x4D415A45ULL,
-            .usesOverlay = 1, .segs = all, .nSegs = total,
-            .spawns = spawns, .nSpawns = 4, .route = route, .nRoute = rn,
-            .generate = genMazeGardens,
-        };
-        g_nLayouts++;
-    }
-
-    /* ---- Layout 4: Crossroads Keep ---- */
-    {
-        int n = 4;
-        MG_RoadSeg *segs = malloc(sizeof(MG_RoadSeg) * 4);
-        segs[0] = (MG_RoadSeg){ 4100, 150, 4100, 3300 };   /* Nord */
-        segs[1] = (MG_RoadSeg){ 4100, 8042, 4100, 4900 };   /* Süd */
-        segs[2] = (MG_RoadSeg){ 150, 4100, 3300, 4100 };    /* West */
-        segs[3] = (MG_RoadSeg){ 8042, 4100, 4900, 4100 };   /* Ost */
-        int *spawns = malloc(sizeof(int) * 6 * 2);
-        int sp[6][2] = { {4100,2300},{4100,5900},{2300,4100},{5900,4100},{3700,4100},{4500,4100} };
-        for (int i = 0; i < 6; i++) { spawns[i*2] = sp[i][0]; spawns[i*2+1] = sp[i][1]; }
-        int *route = malloc(sizeof(int) * 5 * 2);
-        int rp[5][2] = { {4100,7500},{4100,5900},{4100,4900},{4100,4100},{4100,3300} };
-        for (int i = 0; i < 5; i++) { route[i*2] = rp[i][0]; route[i*2+1] = rp[i][1]; }
-        g_layouts[4] = (MG_LayoutDef){
-            .name = "Crossroads Keep", .worldW = 8192, .worldH = 8192,
-            .originX = 131072, .originY = 0, .seed = 0x4B454550ULL,
-            .usesOverlay = 1, .segs = segs, .nSegs = n,
-            .spawns = spawns, .nSpawns = 6, .route = route, .nRoute = 5,
-            .generate = genCrossroadsKeep,
-        };
-        g_nLayouts++;
-    }
-
     return g_nLayouts;
 }

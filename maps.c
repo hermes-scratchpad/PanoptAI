@@ -84,19 +84,21 @@ void AddMonster(int map, int monster, int type, int x, int y, int tier, int boss
         mapdata[map].monsterAttackCycle[monster] = 0;
 }
 
-/* Monster-Zusammensetzung pro Map (Minions + ein Boss). Die Positionen
- * stammen aus den Spawn-Punkten des Layouts (liegen auf Wegen); ein
- * deterministischer Jitter (+-150 px) verhindert Stapelungen. */
+/* Monster-Zusammensetzung pro Map (Minions + ein Boss). Spawn-Semantik
+ * der funktionalen Node-Graph-Layouts: spawn[0] = Held-Start (Pfad-Anfang),
+ * spawn[1] = Boss (Pfad-Ziel), spawn[2..] = Monster-Spawn-Punkte random
+ * auf dem Wegnetz; dazu ein deterministischer Jitter (+-150 px), der die
+ * Monster auf den 500px-Wegen hält (max. 212 px von der Mittellinie). */
 static const struct {
     int minions;
     int bossAtk, bossHP;
     int minionAtk, minionHP;
 } MAP_MONSTER_CONF[MAX_MAPS] = {
-    {  6,  10,  1000,  1,  100 },  /* 0 Gitterdorf        */
-    { 36,  50,  1000, 10,  100 },  /* 1 Ringstadt          */
-    { 30,  50,  1000, 20,  100 },  /* 2 Flussdurchgang     */
-    { 24, 100,  1000, 20,  100 },  /* 3 Labyrinth-Gärten   */
-    {  2, 100, 10000, 50, 2000 },  /* 4 Kreuzungsfeste     */
+    {  6,  10,  1000,  1,  100 },  /* 0 Village Vale      */
+    { 36,  50,  1000, 10,  100 },  /* 1 City Blocks       */
+    { 30,  50,  1000, 20,  100 },  /* 2 River Marches     */
+    { 24, 100,  1000, 20,  100 },  /* 3 Hedge Labyrinth   */
+    {  2, 100, 10000, 50, 2000 },  /* 4 Keep Lands        */
 };
 
 static unsigned int hash3(unsigned int a, unsigned int b, unsigned int c)
@@ -125,18 +127,8 @@ void InitMapInfo(int hero,int map) {
 
     const int total = MAP_MONSTER_CONF[map].minions + 1 > MAX_MONSTERS
                         ? MAX_MONSTERS : MAP_MONSTER_CONF[map].minions + 1;
-    /* Boss an den vom Helden-Start am weitesten entfernten Spawn-Punkt */
-    int bossIdx = 0;
-    if (ns > 1) {
-        double best = -1.0;
-        for (int i = 1; i < ns; i++) {
-            int x = 0, y = 0;
-            MG_MapSpawnPos(map, i, &x, &y);
-            double dx = (double)x - hx, dy = (double)y - hy;
-            double d = dx*dx + dy*dy;
-            if (d > best) { best = d; bossIdx = i; }
-        }
-    }
+    /* Boss am Pfad-Ziel (spawn 1 = Ziel-Node des Node-Graphen) */
+    int bossIdx = ns > 1 ? 1 : 0;
     {
         int bx = 0, by = 0;
         MG_MapSpawnPos(map, bossIdx, &bx, &by);
@@ -144,7 +136,8 @@ void InitMapInfo(int hero,int map) {
                    MAP_MONSTER_CONF[map].bossAtk, MAP_MONSTER_CONF[map].bossHP);
     }
     for (int m = 1; m < total; m++) {
-        int si = (m - 1) % ns;               /* Spawn-Punkte zyklisch nutzen */
+        /* Monster random auf dem Wegnetz: Spawn-Punkte ab Index 2, zyklisch */
+        int si = ns > 2 ? 2 + ((m - 1) % (ns - 2)) : 0;
         int x = 0, y = 0;
         MG_MapSpawnPos(map, si, &x, &y);
         unsigned int h = hash3((unsigned int)map, (unsigned int)m, (unsigned int)si);
