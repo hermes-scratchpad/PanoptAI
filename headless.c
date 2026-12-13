@@ -19,6 +19,9 @@ static char headlessShotTpl[1024] = "";
 static long headlessShotAt[64];
 static int  headlessShotAtCount   = 0;
 static long headlessFrameNo       = 0;
+static int  headlessStartView     = -1;  /* PANOPTAI_VIEW: Start-Ansicht */
+
+int Headless_StartView(void) { return headlessStartView; }
 
 void Headless_Init(void)
 {
@@ -28,6 +31,13 @@ void Headless_Init(void)
     headlessShotTpl[0]  = '\0';
     headlessShotAtCount = 0;
     headlessFrameNo     = 0;
+    headlessStartView   = -1;
+
+    e = getenv("PANOPTAI_VIEW");
+    if (e && *e) {
+        int v = atoi(e);
+        if (v >= 0 && v <= 2) headlessStartView = v; /* 0=Vollbild 1=Raster 2=Helden */
+    }
 
     e = getenv("PANOPTAI_FRAMES");
     if (e && *e) headlessFrameCap = atol(e);

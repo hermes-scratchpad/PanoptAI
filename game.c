@@ -2,12 +2,15 @@
 #include "sdl_wrapper.h"
 #include "mapgen.h"
 #include "headless.h"
+#include "items.h"
+#include "ui.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
 #include <math.h>
 
-#define MAX_HEROES 8
+#define MAX_HEROES 16
 #define MAX_WAYPOINTS 128
 #define MAX_PROJECTILES 1024
 #define DEBUG 1
@@ -49,6 +52,7 @@ struct projectileClass {
     int map;
     int type;
     int state;
+    int damage;                  /* Schaden des Schützen/Helden beim Spawn */
     double x;
     double y;
     double angle;
@@ -89,7 +93,8 @@ struct heroClass {
     int skilling; // lol (more "use skill" ... but "walking" and "attacking" and yeah ... you get the point ...)
     double skillCycle;
     int skillSlots[4];
-    int potionSlots[3];
+    char name[32];               /* Helden-Name (Helden-Ansicht) */
+    int equip[EQUIP_SLOTS];      /* 14 Ausrüstungs-Slots (items.h); 11-13 = Flaschen */
     int potionState[3];
     int GameCleared;
     int GameLost;
@@ -106,6 +111,7 @@ void ClearProjectiles(int projectil) {
     projectiles[projectil].map = 0;
     projectiles[projectil].type = 0;
     projectiles[projectil].state = 0;
+    projectiles[projectil].damage = 0;
     projectiles[projectil].x = 0;
     projectiles[projectil].y = 0;
     projectiles[projectil].angle = 0;
@@ -139,9 +145,8 @@ void ClearHero(int hero) {
     heroes[hero].skillSlots[1] = 0;
     heroes[hero].skillSlots[2] = 0;
     heroes[hero].skillSlots[3] = 0;
-    heroes[hero].potionSlots[0] = 0;
-    heroes[hero].potionSlots[1] = 0;
-    heroes[hero].potionSlots[2] = 0;
+    for (int e = 0; e < EQUIP_SLOTS; e++) heroes[hero].equip[e] = 0;
+    heroes[hero].name[0] = 0;
     heroes[hero].potionState[0] = 0;
     heroes[hero].potionState[1] = 0;
     heroes[hero].potionState[2] = 0;
@@ -216,9 +221,14 @@ void DrawOverlayView(void) {
 }
 
 int HeroCanvas[MAX_HEROES];
-int manageMode;
+int viewMode;                    /* 0=Vollbild 1=Raster 2=Helden */
+int SelectedHero = 0;            /* Helden-Ansicht: markierter Held */
+static int s_uiConsumed = 0;     /* Frame: hat ein UI-Widget geklickt? */
+static char s_status[80] = "";   /* Status-Meldung (Helden-Ansicht) */
+static int s_statusTimer = 0;
 int ActiveHeroSlots[4];
 int ActiveHero;
+int g_mouseDX = -1, g_mouseDY = -1;   /* Maus in Design-Space (1920x1080), -1 = ausserhalb */
 
 // Texture_IDs
 int Texture_head;
@@ -495,7 +505,7 @@ void ProjectileDeamon(int projectil) {
                     if (mapdata[map].monsterExist[monster]) {
                         if (mapdata[map].monsterAlive[monster]) {
                             if (IsMonsterInside(map,monster,projectiles[projectil].x,projectiles[projectil].y,32) != 0) {
-                                MonsterGetsArcaneDamage(hero,monster,200);
+                                MonsterGetsArcaneDamage(hero,monster,projectiles[projectil].damage);
                                 projectiles[projectil].valid = 0;
                             }
                         }
@@ -512,7 +522,7 @@ void ProjectileDeamon(int projectil) {
                     if (mapdata[map].monsterExist[monster]) {
                         if (mapdata[map].monsterAlive[monster]) {
                             if (IsMonsterInside(map,monster,projectiles[projectil].x,projectiles[projectil].y,32) != 0) {
-                                MonsterGetsPiercingDamage(hero,monster,100);
+                                MonsterGetsPiercingDamage(hero,monster,projectiles[projectil].damage);
                                 projectiles[projectil].valid = 0;
                             }
                         }
@@ -619,6 +629,11 @@ void SpawnProjectile(int map,double x,double y, double angle, int type, double s
             projectiles[i].y = y;
             projectiles[i].angle = angle;
             projectiles[i].speed = speed;
+            {   /* Schaden = Angriffskraft des Helden der Map (Waffe ab -> 0) */
+                int srcHero = (map >= 0 && map < MAX_MAPS) ? mapdata[map].hero : -1;
+                projectiles[i].damage = (srcHero >= 0 && srcHero < MAX_HEROES && heroes[srcHero].isHero)
+                                       ? HeroAttackPower(heroes[srcHero].equip) : 0;
+            }
             return;
         }
     }
@@ -633,7 +648,7 @@ void KnightAttacksPoint(int hero,int x,int y) {
                 if (mapdata[map].monsterAlive[monster]) {
                     if (IsMonsterInside(map,monster,x,y,32) != 0) {
                         if (IsMonsterNearHero(hero,monster,100) != 0) {
-                            MonsterGetsFlatDamage(hero,monster,120);
+                            MonsterGetsFlatDamage(hero,monster,HeroAttackPower(heroes[hero].equip));
                             valid = 0;
                         }
                     }
@@ -648,7 +663,7 @@ void KnightAttacksPoint(int hero,int x,int y) {
 }
 
 void KnightAttacksMonster(int hero,int monster) {
-    MonsterGetsFlatDamage(hero,monster,120);
+    MonsterGetsFlatDamage(hero,monster,HeroAttackPower(heroes[hero].equip));
     heroes[hero].attackCycle = 0;
     heroes[hero].attacking = 1;
     heroes[hero].walking = 0;
@@ -858,8 +873,8 @@ void HeroSkillDemon(int hero) {
 void FillPotions(int hero) {
     if (heroes[hero].health > 0) {
         for (int i=0; i<3; i++) {
-            if (heroes[hero].potionSlots[i] == POTION_Health) heroes[hero].potionState[i] += 10;
-            if (heroes[hero].potionSlots[i] == POTION_Mana) heroes[hero].potionState[i] += 10;
+            if (heroes[hero].equip[EQ_BOTTLE1 + i] == POTION_Health) heroes[hero].potionState[i] += 10;
+            if (heroes[hero].equip[EQ_BOTTLE1 + i] == POTION_Mana) heroes[hero].potionState[i] += 10;
             if (heroes[hero].potionState[i] > 100) heroes[hero].potionState[i] = 100;
         }
     }
@@ -867,14 +882,14 @@ void FillPotions(int hero) {
 
 void HeroUsePotion(int hero,int potion) {
     if (heroes[hero].health > 0) {
-        if (heroes[hero].potionSlots[potion] == POTION_Health) {
+        if (heroes[hero].equip[EQ_BOTTLE1 + potion] == POTION_Health) {
             if (heroes[hero].potionState[potion] >= 10) {
                 heroes[hero].potionState[potion] -= 10;
                 heroes[hero].health += 500;
                 if (heroes[hero].health > heroes[hero].healthMax) heroes[hero].health = heroes[hero].healthMax;
             }
         }
-        if (heroes[hero].potionSlots[potion] == POTION_Mana) {
+        if (heroes[hero].equip[EQ_BOTTLE1 + potion] == POTION_Mana) {
             if (heroes[hero].potionState[potion] >= 10) {
                 heroes[hero].potionState[potion] -= 10;
                 heroes[hero].mana += 50;
@@ -888,10 +903,10 @@ void HeroPotionUseDemon(int hero) {
     if ( heroes[hero].autopilotEnabled != 0) {
         if (heroes[hero].health > 0) {
             for (int i=0; i<3; i++) {
-                if (heroes[hero].potionSlots[i] == POTION_Health) {
+                if (heroes[hero].equip[EQ_BOTTLE1 + i] == POTION_Health) {
                     if (heroes[hero].health*2 < heroes[hero].healthMax) HeroUsePotion(hero,i);
                 }
-                if (heroes[hero].potionSlots[i] == POTION_Mana) {
+                if (heroes[hero].equip[EQ_BOTTLE1 + i] == POTION_Mana) {
                     if (heroes[hero].mana*2 < heroes[hero].manaMax) HeroUsePotion(hero,i);
                 }
             }
@@ -1115,11 +1130,11 @@ void DrawHeroGUI(int hero) {
         DrawImageScaled(AutopilotOffIcon,1820,20,80,80);
     }
     
-    if (manageMode == 0) {
+    if (viewMode == 0) {
         DrawImageScaled(ManagedModeIcon,1720,20,80,80);
     }
     
-    if (manageMode == 0) {
+    if (viewMode == 0) {
         pos_x1 = 770;
         pos_x2 = 870;
         pos_x3 = 970;
@@ -1153,7 +1168,7 @@ void DrawHeroGUI(int hero) {
     DrawImageScaled(Texture_Skill_E,pos_x3,pox_y,size,size);
     DrawImageScaled(Texture_Skill_R,pos_x4,pox_y,size,size);
     
-    if (manageMode == 0) {
+    if (viewMode == 0) {
         pos_x1 = 1520;
         pos_x2 = 1620;
         pos_x3 = 1720;
@@ -1169,9 +1184,9 @@ void DrawHeroGUI(int hero) {
     DrawImageScaled(Texture_Potion_BG,pos_x1,pox_y,size,size);
     DrawImageScaled(Texture_Potion_BG,pos_x2,pox_y,size,size);
     DrawImageScaled(Texture_Potion_BG,pos_x3,pox_y,size,size);
-    DrawImageScaled(PotionTexture(heroes[hero].potionSlots[0],heroes[hero].potionState[0]),pos_x1,pox_y,size,size);
-    DrawImageScaled(PotionTexture(heroes[hero].potionSlots[1],heroes[hero].potionState[1]),pos_x2,pox_y,size,size);
-    DrawImageScaled(PotionTexture(heroes[hero].potionSlots[2],heroes[hero].potionState[2]),pos_x3,pox_y,size,size);
+    DrawImageScaled(PotionTexture(heroes[hero].equip[EQ_BOTTLE1 + 0],heroes[hero].potionState[0]),pos_x1,pox_y,size,size);
+    DrawImageScaled(PotionTexture(heroes[hero].equip[EQ_BOTTLE1 + 1],heroes[hero].potionState[1]),pos_x2,pox_y,size,size);
+    DrawImageScaled(PotionTexture(heroes[hero].equip[EQ_BOTTLE1 + 2],heroes[hero].potionState[2]),pos_x3,pox_y,size,size);
     DrawImageScaled(Texture_Potion_1,pos_x1,pox_y,size,size);
     DrawImageScaled(Texture_Potion_2,pos_x2,pox_y,size,size);
     DrawImageScaled(Texture_Potion_3,pos_x3,pox_y,size,size);
@@ -1352,7 +1367,7 @@ void HeroRightClickCallback(int hero, int x, int y) {
 void HeroClickCallback(int hero, int x, int y) {
     if ( IsInside(x,y,1720,20,80,80) != 0) {
         if ( GetMousePressed(MOUSEBUTTON_Left)!=0 ) {
-            manageMode = 1;
+            viewMode = 1;
         }
         return;
     }
@@ -1371,28 +1386,32 @@ void HeroClickCallback(int hero, int x, int y) {
 }
 
 void ClickCallback(int x, int y) {
-    if (manageMode!=0) {
-        if ( GetMousePressed(MOUSEBUTTON_Left)!=0 ) {
+    if (viewMode==0) {
+        HeroClickCallback(ActiveHero,x,y);
+    } else if (viewMode==1) {
+        /* Raster-Ansicht: Zellen-Klick -> Vollbild des jeweiligen Helden.
+         * Nur wenn kein UI-Widget (Top-Reihe / Zellen-Button) den Klick
+         * in der Frame-Schleife schon konsumiert hat. */
+        if (!s_uiConsumed && GetMousePressed(MOUSEBUTTON_Left)!=0) {
             if ( IsInside(x,y,238,130,712,400) != 0) {
                 ActiveHero = ActiveHeroSlots[0];
-                manageMode = 0;
+                viewMode = 0;
             }
             if ( IsInside(x,y,970,130,712,400) != 0) {
                 ActiveHero = ActiveHeroSlots[1];
-                manageMode = 0;
+                viewMode = 0;
             }
             if ( IsInside(x,y,238,550,712,400) != 0) {
                 ActiveHero = ActiveHeroSlots[2];
-                manageMode = 0;
+                viewMode = 0;
             }
             if ( IsInside(x,y,970,550,712,400) != 0) {
                 ActiveHero = ActiveHeroSlots[3];
-                manageMode = 0;
+                viewMode = 0;
             }
         }
-    } else {
-        HeroClickCallback(ActiveHero,x,y);
     }
+    /* viewMode==2 (Helden-Ansicht): ausschließlich UI-Widgets, keine Welt-Klicks */
 }
 
 void StartMap(int hero,int map) {
@@ -1597,24 +1616,30 @@ void TestGame() {
     ActiveHeroSlots[3] = 3;
     ActiveHero = 0;
     heroes[0].isHero = 1;
+    snprintf(heroes[0].name,sizeof(heroes[0].name),"ALDRIC");
+    heroes[0].equip[EQ_WEAPON] = 10; /* Klassen-Waffe */
     heroes[0].class = CLASS_Knight;
     heroes[0].speed = 10;
     heroes[0].autopilotEnabled = 1;
     heroes[0].healthMax = 1000;
     heroes[0].manaMax = 100;
-    heroes[0].potionSlots[0] = POTION_Health;
-    heroes[0].potionSlots[1] = POTION_Mana;
-    heroes[0].potionSlots[2] = POTION_Mana;
+    heroes[0].equip[EQ_BOTTLE1 + 0] = POTION_Health;
+    heroes[0].equip[EQ_BOTTLE1 + 1] = POTION_Mana;
+    heroes[0].equip[EQ_BOTTLE1 + 2] = POTION_Mana;
     heroes[1].isHero = 1;
+    snprintf(heroes[1].name,sizeof(heroes[1].name),"BRUNHILDE");
+    heroes[1].equip[EQ_WEAPON] = 10; /* Klassen-Waffe */
     heroes[1].class = CLASS_Knight;
     heroes[1].speed = 10;
     heroes[1].autopilotEnabled = 1;
     heroes[1].healthMax = 1000;
     heroes[1].manaMax = 100;
-    heroes[1].potionSlots[0] = POTION_Health;
-    heroes[1].potionSlots[1] = POTION_Mana;
-    heroes[1].potionSlots[2] = POTION_Mana;
+    heroes[1].equip[EQ_BOTTLE1 + 0] = POTION_Health;
+    heroes[1].equip[EQ_BOTTLE1 + 1] = POTION_Mana;
+    heroes[1].equip[EQ_BOTTLE1 + 2] = POTION_Mana;
     heroes[2].isHero = 1;
+    snprintf(heroes[2].name,sizeof(heroes[2].name),"CYRA");
+    heroes[2].equip[EQ_WEAPON] = 12; /* Klassen-Waffe */
     heroes[2].class = CLASS_Archer;
     heroes[2].speed = 10;
     heroes[2].autopilotEnabled = 1;
@@ -1624,10 +1649,12 @@ void TestGame() {
     heroes[2].skillSlots[1] = 2;
     heroes[2].skillSlots[2] = 3;
     heroes[2].skillSlots[3] = 4;
-    heroes[2].potionSlots[0] = POTION_Health;
-    heroes[2].potionSlots[1] = POTION_Mana;
-    heroes[2].potionSlots[2] = POTION_Mana;
+    heroes[2].equip[EQ_BOTTLE1 + 0] = POTION_Health;
+    heroes[2].equip[EQ_BOTTLE1 + 1] = POTION_Mana;
+    heroes[2].equip[EQ_BOTTLE1 + 2] = POTION_Mana;
     heroes[3].isHero = 1;
+    snprintf(heroes[3].name,sizeof(heroes[3].name),"DORN");
+    heroes[3].equip[EQ_WEAPON] = 11; /* Klassen-Waffe */
     heroes[3].class = CLASS_Mage;
     heroes[3].speed = 10;
     heroes[3].autopilotEnabled = 1;
@@ -1637,20 +1664,24 @@ void TestGame() {
     heroes[3].skillSlots[1] = 6;
     heroes[3].skillSlots[2] = 7;
     heroes[3].skillSlots[3] = 8;
-    heroes[3].potionSlots[0] = POTION_Health;
-    heroes[3].potionSlots[1] = POTION_Mana;
-    heroes[3].potionSlots[2] = POTION_Mana;
+    heroes[3].equip[EQ_BOTTLE1 + 0] = POTION_Health;
+    heroes[3].equip[EQ_BOTTLE1 + 1] = POTION_Mana;
+    heroes[3].equip[EQ_BOTTLE1 + 2] = POTION_Mana;
     
     heroes[4].isHero = 1;
+    snprintf(heroes[4].name,sizeof(heroes[4].name),"EBO");
+    heroes[4].equip[EQ_WEAPON] = 10; /* Klassen-Waffe */
     heroes[4].class = CLASS_Knight;
     heroes[4].speed = 50;
     heroes[4].autopilotEnabled = 1;
     heroes[4].healthMax = 1000;
     heroes[4].manaMax = 100;
-    heroes[4].potionSlots[0] = POTION_Health;
-    heroes[4].potionSlots[1] = POTION_Health;
-    heroes[4].potionSlots[2] = POTION_Mana;
+    heroes[4].equip[EQ_BOTTLE1 + 0] = POTION_Health;
+    heroes[4].equip[EQ_BOTTLE1 + 1] = POTION_Health;
+    heroes[4].equip[EQ_BOTTLE1 + 2] = POTION_Mana;
     
+    PlayerInvSeedDefault();
+
     StartMap(0,0);
     StartMap(1,1);
     StartMap(2,2);
@@ -1669,6 +1700,260 @@ void HeroGameDeamon(int hero) {
         if (heroes[hero].GameLost != 0) {
             StartMap(hero,heroes[hero].map); // lost ... restart same map
             return;
+        }
+    }
+}
+
+/* =====================================================================
+ * UI-Integration: View-Modi, Klick-Konsum, Helden-/Ausrüstungs-/
+ * Inventar-Ansichten. IDs der UI-Widgets:
+ *   1..3        View-Buttons (Vollbild/Raster/Helden)
+ *   100+cell    Raster-Zellen-Button (Held pro Zellen)
+ *   200+k       Anordnungs-Buttons (4 Presets)
+ *   300+hero    Helden-Liste (bis MAX_HEROES=16 Zeilen)
+ *   400+slot    Ausrüstungs-Slots (14)
+ *   500+slot    Spieler-Inventar (32)
+ * ===================================================================== */
+#define UIID_VIEW_FULL    1
+#define UIID_VIEW_GRID    2
+#define UIID_VIEW_HEROES  3
+#define UIID_CELL0       100
+#define UIID_ARR0        200
+#define UIID_HERO0       300
+#define UIID_EQ0         400
+#define UIID_INV0        500
+
+static const int CellRects[4][4] = {
+    {238,130,712,400}, {970,130,712,400}, {238,550,712,400}, {970,550,712,400}
+};
+
+static int DefinedHeroCount(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_HEROES; i++) if (heroes[i].isHero) n++;
+    return n;
+}
+
+static const char *ClassName(int cls) {
+    if (cls == CLASS_Knight) return "RITTER";
+    if (cls == CLASS_Mage)   return "MAGIER";
+    if (cls == CLASS_Archer) return "BOGENSCHÜTZE";
+    return "?";
+}
+
+static void SetStatus(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_status, sizeof(s_status), fmt, ap);
+    va_end(ap);
+    s_statusTimer = 240; /* ~4 Sekunden bei 60fps */
+}
+
+static int EnsureHeroCanvas(int hero) {
+    if (hero < 0 || hero >= MAX_HEROES) return 0;
+    if (HeroCanvas[hero] == 0) {
+        HeroCanvas[hero] = CreateImage(renderWidth, renderHeight);
+        if (HeroCanvas[hero] == 0)
+            fprintf(stderr, "PanoptAI: HeroCanvas für Held %d fehlgeschlagen\n", hero);
+    }
+    return HeroCanvas[hero];
+}
+
+/* ---- Klick-Konsum (nach dem Zeichnen, vor ClickCallback) ---- */
+static void ProcessUIClicks(void) {
+    int consumed = 0;
+    int id;
+    while ((id = UI_PopClick()) >= 0) {
+        consumed = 1;
+        if (id >= UIID_VIEW_FULL && id <= UIID_VIEW_HEROES) {
+            viewMode = (id == UIID_VIEW_FULL) ? 0 : ((id == UIID_VIEW_GRID) ? 1 : 2);
+        } else if (id >= UIID_CELL0 && id < UIID_CELL0 + 4) {
+            /* Held der Zelle weiterschalten (nur definierte Helden) */
+            int cell = id - UIID_CELL0;
+            int n = DefinedHeroCount();
+            if (n > 0) {
+                int cur = ActiveHeroSlots[cell];
+                int next = (cur < 0) ? 0 : cur + 1;
+                if (next >= n) next = 0;
+                ActiveHeroSlots[cell] = next;
+            } else {
+                ActiveHeroSlots[cell] = -1;
+            }
+        } else if (id >= UIID_ARR0 && id < UIID_ARR0 + 4) {
+            /* Anordnungs-Preset k: Helden 4k..4k+3 (modulo auf definierte) */
+            int k = id - UIID_ARR0;
+            int n = DefinedHeroCount();
+            for (int i = 0; i < 4; i++) {
+                int v = 4 * k + i;
+                ActiveHeroSlots[i] = (n > 0) ? (v % n) : -1;
+            }
+        } else if (id >= UIID_HERO0 && id < UIID_HERO0 + MAX_HEROES) {
+            int hero = id - UIID_HERO0;
+            if (hero < MAX_HEROES && heroes[hero].isHero) {
+                SelectedHero = hero;
+                SetStatus("HELD GEWÄHLT: %s", heroes[hero].name);
+            }
+        } else if (id >= UIID_EQ0 && id < UIID_EQ0 + EQUIP_SLOTS) {
+            int slot = id - UIID_EQ0;
+            int hero = SelectedHero;
+            if (hero < MAX_HEROES && heroes[hero].isHero) {
+                int item = heroes[hero].equip[slot];
+                if (item != 0) {
+                    if (TransferHeroToInv(heroes[hero].equip, slot))
+                        SetStatus("%s -> INVENTAR", ItemGet(item)->name);
+                    else
+                        SetStatus("INVENTAR VOLL");
+                } else {
+                    SetStatus("SLOT LEER: %s", EquipSlotName(slot));
+                }
+            }
+        } else if (id >= UIID_INV0 && id < UIID_INV0 + PLAYER_INV_SLOTS) {
+            int slot = id - UIID_INV0;
+            int hero = SelectedHero;
+            if (hero < MAX_HEROES && heroes[hero].isHero) {
+                int item = PlayerInvGet(slot);
+                if (item != 0) {
+                    if (TransferInvToHero(heroes[hero].equip, slot, heroes[hero].class))
+                        SetStatus("%s -> %s", ItemGet(item)->name, heroes[hero].name);
+                    else
+                        SetStatus("PASST NICHT: %s (KLASSE %s)", ItemGet(item)->name, ClassName(heroes[hero].class));
+                } else {
+                    SetStatus("INVENTAR-SLOT LEER");
+                }
+            }
+        }
+    }
+    s_uiConsumed = consumed;
+}
+
+/* ---- Obere Button-Reihe (Vollbild / Raster / Helden) ---- */
+static void DrawViewTopBar(void) {
+    const char *labels[3] = { "VOLLBILD", "RASTER", "HELDEN" };
+    for (int i = 0; i < 3; i++) {
+        int x = 530 + i * 300;
+        UI_Button(x, 15, 260, 60, labels[i], 3, UIID_VIEW_FULL + i);
+    }
+    /* aktiven View-Button hervorheben */
+    if (viewMode >= 0 && viewMode < 3) {
+        int x = 530 + viewMode * 300;
+        UI_Frame(x - 3, 12, 266, 66, 3, UI_ACCENT_EXT);
+    }
+}
+
+/* ---- Raster-Ansicht: Zellen-Buttons + Anordnungs-Buttons ---- */
+static void DrawGridOverlayUI(void) {
+    int n = DefinedHeroCount();
+    for (int cell = 0; cell < 4; cell++) {
+        int cx = CellRects[cell][0], cy = CellRects[cell][1];
+        char label[48];
+        int hero = ActiveHeroSlots[cell];
+        if (hero >= 0 && hero < MAX_HEROES && heroes[hero].isHero)
+            snprintf(label, sizeof(label), "%s", heroes[hero].name);
+        else
+            snprintf(label, sizeof(label), "LEER");
+        UI_Button(cx + 8, cy + 8, 220, 44, label, 2, UIID_CELL0 + cell);
+    }
+    /* unterer Rand: 4 Anordnungs-Presets */
+    for (int k = 0; k < 4; k++) {
+        int x = 475 + k * 250;
+        char label[16];
+        snprintf(label, sizeof(label), "%d", k + 1);
+        UI_Button(x, 985, 220, 60, label, 3, UIID_ARR0 + k);
+    }
+    if (n == 0)
+        UI_Text(760, 1050, 2, UI_TEXT_DIM, "KEINE HELDEN DEFINIERT");
+}
+
+/* ---- Helden-Ansicht: Liste | Ausrüstung | Spieler-Inventar ---- */
+static void DrawHeroesView(void) {
+    int n = DefinedHeroCount();
+    int hero = SelectedHero;
+    int heroValid = (hero >= 0 && hero < MAX_HEROES && heroes[hero].isHero);
+
+    /* Links: Helden-Liste (bis 16 Zeilen) */
+    UI_Panel(20, 100, 400, 960, UI_BG_PANEL);
+    UI_Text(40, 112, 3, UI_ACCENT, "HELDEN");
+    for (int i = 0; i < MAX_HEROES; i++) {
+        char label[64];
+        int y = 160 + i * 56;
+        if (i < n && heroes[i].isHero)
+            snprintf(label, sizeof(label), "%02d %s (%s)", i + 1, heroes[i].name, ClassName(heroes[i].class));
+        else
+            snprintf(label, sizeof(label), "%02d LEER", i + 1);
+        UI_Button(36, y, 368, 48, label, 2, UIID_HERO0 + i);
+        if (i == SelectedHero && heroes[i].isHero)
+            UI_Frame(33, y - 3, 374, 54, 3, UI_ACCENT_EXT);
+    }
+
+    /* Mitte: Ausrüstung des gewählten Helden (14 Slots) */
+    UI_Panel(440, 100, 740, 960, UI_BG_PANEL);
+    {
+        char title[64];
+        if (heroValid) snprintf(title, sizeof(title), "AUSRÜSTUNG: %s", heroes[hero].name);
+        else snprintf(title, sizeof(title), "AUSRÜSTUNG: -");
+        UI_Text(460, 112, 3, UI_ACCENT, title);
+    }
+    for (int slot = 0; slot < EQUIP_SLOTS; slot++) {
+        int col = slot / 7;          /* 2 Spalten à 7 */
+        int row = slot % 7;
+        int bx = 460 + col * 370;
+        int by = 170 + row * 120;
+        int item = heroValid ? heroes[hero].equip[slot] : 0;
+        char label[80];
+        UI_Button(bx, by, 72, 72, "", 2, UIID_EQ0 + slot);
+        if (item != 0) {
+            const struct itemDef *def = ItemGet(item);
+            if (def) UI_Panel(bx + 8, by + 8, 56, 56, def->colorRGB);
+        }
+        if (heroValid)
+            snprintf(label, sizeof(label), "%s: %s", EquipSlotName(slot),
+                     item != 0 ? ItemGet(item)->name : "LEER");
+        else
+            snprintf(label, sizeof(label), "%s", EquipSlotName(slot));
+        UI_Text(bx + 84, by + 26, 2, item != 0 ? UI_TEXT : UI_TEXT_DIM, label);
+    }
+
+    /* Rechts: Spieler-Inventar (8x4) + Infos */
+    UI_Panel(1200, 100, 700, 960, UI_BG_PANEL);
+    UI_Text(1220, 112, 3, UI_ACCENT, "SPIELER-INVENTAR");
+    for (int slot = 0; slot < PLAYER_INV_SLOTS; slot++) {
+        int col = slot % 8, row = slot / 8;
+        int bx = 1216 + col * 84;
+        int by = 170 + row * 84;
+        int item = PlayerInvGet(slot);
+        UI_Button(bx, by, 76, 76, "", 2, UIID_INV0 + slot);
+        if (item != 0) {
+            const struct itemDef *def = ItemGet(item);
+            if (def) UI_Panel(bx + 8, by + 8, 60, 60, def->colorRGB);
+        }
+    }
+    /* Hover-Info + Status + Helden-Stats */
+    {
+        char info[96];
+        int hoverSlot = -1;
+        if (g_mouseDX >= 0) {
+            int col = (g_mouseDX - 1216) / 84, row = (g_mouseDY - 170) / 84;
+            if (col >= 0 && col < 8 && row >= 0 && row < 4) {
+                int bx = 1216 + col * 84, by = 170 + row * 84;
+                if (g_mouseDX >= bx && g_mouseDX < bx + 76 && g_mouseDY >= by && g_mouseDY < by + 76)
+                    hoverSlot = row * 8 + col;
+            }
+        }
+        if (hoverSlot >= 0) {
+            int item = PlayerInvGet(hoverSlot);
+            if (item != 0) snprintf(info, sizeof(info), "%s", ItemGet(item)->name);
+            else snprintf(info, sizeof(info), "LEER");
+        } else {
+            snprintf(info, sizeof(info), "%s", s_statusTimer > 0 ? s_status : "");
+        }
+        UI_Text(1220, 530, 2, UI_TEXT, info);
+        if (heroValid) {
+            char stats[96];
+            snprintf(stats, sizeof(stats), "ANGRIFF: %d   LEBEN: %d/%d",
+                     HeroAttackPower(heroes[hero].equip), heroes[hero].health, heroes[hero].healthMax);
+            UI_Text(1220, 570, 2, UI_ACCENT, stats);
+            UI_Text(1220, 610, 2, UI_TEXT_DIM, "KLICK: ITEM WECHSELN DIE SEITE");
+        } else {
+            UI_Text(1220, 570, 2, UI_TEXT_DIM, "KEIN HELD GEWÄHLT");
         }
     }
 }
@@ -1696,17 +1981,21 @@ void GameMain(void) {
     scale = renderHeight;
     scale /= 1080;
   //MapRenderDistance = 1024;
-    
+
+    UI_Init();
+    UI_SetScale(scale);
+
     int Canvas = CreateImage(renderWidth,renderHeight);
     if (Canvas==0) { MG_Shutdown(); return; }
-    for (int i=0; i<MAX_HEROES; i++) {
-        HeroCanvas[i] = CreateImage(renderWidth,renderHeight);
-        if (HeroCanvas[i]==0) { MG_Shutdown(); return; }
-    }
-    
+    /* HeroCanvas[i] wird lazy erzeugt (EnsureHeroCanvas) - bei MAX_HEROES=16
+     * würden 16 Voll-canvas sofort ~500MB belegen. */
+
     if (LoadTextures() == 0) { MG_Shutdown(); return; }
-    
-    manageMode = 1;
+
+    {
+        int hv = Headless_StartView();
+        viewMode = (hv >= 0 && hv <= 2) ? hv : 1;
+    }
     TestGame();
     
     while (!ShouldQuit() && !Headless_ShouldStop()) {
@@ -1716,77 +2005,96 @@ void GameMain(void) {
         for (int i=0; i<MAX_PROJECTILES; i++) ProjectileDeamon(i);
         for (int i=0; i<MAX_HEROES; i++) HeroGameDeamon(i);
         MG_PumpTextures();
-        
-        if (manageMode==0) {
-            if (ActiveHero>=0) {
-                DrawHero(HeroCanvas[ActiveHero],ActiveHero);
+        if (s_statusTimer > 0) s_statusTimer--;
+
+        /* Maus in Design-Space (1920x1080): UI-Widgets + ClickCallbacks */
+        int windowWidth_ = WindowWidth();
+        int windowHeight_ = WindowHeight();
+        double scaleX = (double)windowWidth_ / ((double)windowHeight_ * (double)renderWidth / (double)renderHeight);
+        double scaleY = (double)windowHeight_ / ((double)windowWidth_ * (double)renderHeight / (double)renderWidth);
+        if (scaleY < scaleX) { scaleY = 1; } else { scaleX = 1; }
+        int renderWidth_ = (double)windowWidth_ / scaleX;
+        int renderHeight_ = (double)windowHeight_ / scaleY;
+        int renderX_ = (windowWidth_ - renderWidth_) / 2;
+        int renderY_ = (windowHeight_ - renderHeight_) / 2;
+        int mouseX_ = (double)((double)GetMouseX() - (double)renderX_) / (double)renderWidth_ * (double)1920;
+        int mouseY_ = (double)((double)GetMouseY() - (double)renderY_) / (double)renderHeight_ * (double)1080;
+        g_mouseDX = (GetMouseX() < 0) ? -1 : mouseX_;
+        g_mouseDY = (GetMouseY() < 0) ? -1 : mouseY_;
+        UI_SetMouse(g_mouseDX, g_mouseDY);
+
+        if (viewMode==0) {
+            int cv = EnsureHeroCanvas(ActiveHero);
+            if (ActiveHero>=0 && cv!=0) {
+                DrawHero(cv,ActiveHero);
                 DrawOutput(Canvas);
-                DrawImage(HeroCanvas[ActiveHero],0,0,renderWidth,renderHeight);
+                DrawImage(cv,0,0,renderWidth,renderHeight);
             } else {
                 DrawOutput(Canvas);
                 DrawImage(HeroBG,0,0,renderWidth,renderHeight);
             }
-        } else {
+        } else if (viewMode==1) {
             DrawOutput(Canvas);
             DrawImage(CanvasBG,0,0,renderWidth,renderHeight);
             for (int slot=0; slot<4; slot++) {
-                int ActiveHero = ActiveHeroSlots[slot];
-                if (ActiveHero>=0) {
-                    DrawHero(HeroCanvas[ActiveHero],ActiveHero);
-                };
-                DrawOutput(Canvas); /* Ziel für den Blit unten setzen */
-                if (ActiveHero<0) {
-                    if (slot==0) DrawImageScaled(HeroBG,238,130,712,400);
-                    if (slot==1) DrawImageScaled(HeroBG,970,130,712,400);
-                    if (slot==2) DrawImageScaled(HeroBG,238,550,712,400);
-                    if (slot==3) DrawImageScaled(HeroBG,970,550,712,400);
+                int h = ActiveHeroSlots[slot];
+                int cv = EnsureHeroCanvas(h);
+                if (h>=0 && cv!=0) {
+                    DrawHero(cv,h);
+                    DrawOutput(Canvas);
+                    DrawImageScaled(cv,CellRects[slot][0],CellRects[slot][1],CellRects[slot][2],CellRects[slot][3]);
                 } else {
-                    if (slot==0) DrawImageScaled(HeroCanvas[ActiveHero],238,130,712,400);
-                    if (slot==1) DrawImageScaled(HeroCanvas[ActiveHero],970,130,712,400);
-                    if (slot==2) DrawImageScaled(HeroCanvas[ActiveHero],238,550,712,400);
-                    if (slot==3) DrawImageScaled(HeroCanvas[ActiveHero],970,550,712,400);
+                    DrawImageScaled(HeroBG,CellRects[slot][0],CellRects[slot][1],CellRects[slot][2],CellRects[slot][3]);
                 }
             }
+            DrawGridOverlayUI();
+            DrawViewTopBar();
+        } else {
+            DrawOutput(Canvas);
+            DrawImage(CanvasBG,0,0,renderWidth,renderHeight);
+            DrawHeroesView();
+            DrawViewTopBar();
         }
+        ProcessUIClicks();
         
         int key = GetKey();
         if (key==27) { MG_Shutdown(); return; }
         if (key=='y') {
             ActiveHero = 0;
-            manageMode = 0;
+            viewMode = 0;
         }
         if (key=='x') {
             ActiveHero = 1;
-            manageMode = 0;
+            viewMode = 0;
         }
         if (key=='c') {
             ActiveHero = 2;
-            manageMode = 0;
+            viewMode = 0;
         }
         if (key=='v') {
             ActiveHero = 3;
-            manageMode = 0;
+            viewMode = 0;
         }
         if (key=='b') {
             ActiveHero = 4;
-            manageMode = 0;
+            viewMode = 0;
         }
         if (key=='1') {
-            if (manageMode == 0) {
+            if (viewMode == 0) {
                 if (heroes[ActiveHero].autopilotEnabled == 0) {
                     HeroUsePotion(ActiveHero,0);
                 }
             }
         }
         if (key=='2') {
-            if (manageMode == 0) {
+            if (viewMode == 0) {
                 if (heroes[ActiveHero].autopilotEnabled == 0) {
                     HeroUsePotion(ActiveHero,1);
                 }
             }
         }
         if (key=='3') {
-            if (manageMode == 0) {
+            if (viewMode == 0) {
                 if (heroes[ActiveHero].autopilotEnabled == 0) {
                     HeroUsePotion(ActiveHero,2);
                 }
@@ -1820,7 +2128,10 @@ void GameMain(void) {
             }
         }
         if (key=='9') {
-            manageMode = 1;
+            viewMode = 1;
+        }
+        if (key=='h') {
+            viewMode = 2;
         }
         if (key=='0') {
             StartMap(0,0);
@@ -1830,35 +2141,35 @@ void GameMain(void) {
             StartMap(4,4);
         }
         if (key=='q') {
-            if (manageMode == 0) {
+            if (viewMode == 0) {
                 if (heroes[ActiveHero].autopilotEnabled == 0) {
                     HeroUseSkill(ActiveHero,heroes[ActiveHero].skillSlots[0]);
                 }
             }
         }
         if (key=='w') {
-            if (manageMode == 0) {
+            if (viewMode == 0) {
                 if (heroes[ActiveHero].autopilotEnabled == 0) {
                     HeroUseSkill(ActiveHero,heroes[ActiveHero].skillSlots[1]);
                 }
             }
         }
         if (key=='e') {
-            if (manageMode == 0) {
+            if (viewMode == 0) {
                 if (heroes[ActiveHero].autopilotEnabled == 0) {
                     HeroUseSkill(ActiveHero,heroes[ActiveHero].skillSlots[2]);
                 }
             }
         }
         if (key=='r') {
-            if (manageMode == 0) {
+            if (viewMode == 0) {
                 if (heroes[ActiveHero].autopilotEnabled == 0) {
                     HeroUseSkill(ActiveHero,heroes[ActiveHero].skillSlots[3]);
                 }
             }
         }
         if (key=='a') {
-            if (manageMode == 0) {
+            if (viewMode == 0) {
                 if (heroes[ActiveHero].autopilotEnabled != 0) {
                     DisableAutopilot(ActiveHero);
                 } else {
@@ -1868,36 +2179,15 @@ void GameMain(void) {
         }
         
         DrawOutput(0); /* ab jetzt wird direkt auf das Fenster gezeichnet */
-        
-        int windowWidth_ = WindowWidth();
-        int windowHeight_ = WindowHeight();
-        double scaleX = (double)windowWidth_ / ((double)windowHeight_ * (double)renderWidth / (double)renderHeight);
-        double scaleY = (double)windowHeight_ / ((double)windowWidth_ * (double)renderHeight / (double)renderWidth);
-        
-        if (scaleY < scaleX) {
-            //scaleX /= scaleY;
-            scaleY = 1;
-        } else {
-            //scaleY /= scaleX;
-            scaleX = 1;
-        }
-        
-        int renderWidth_ = (double)windowWidth_ / scaleX;
-        int renderHeight_ = (double)windowHeight_ / scaleY;
-        int renderX_ = (windowWidth_ - renderWidth_) / 2;
-        int renderY_ = (windowHeight_ - renderHeight_) / 2;
-        
+
         DrawImage(VoidBG,0,0,windowWidth_,windowHeight_);
         DrawImage(Canvas,renderX_,renderY_,renderWidth_,renderHeight_);
-        
-        int mouseX_ = (double)((double)GetMouseX() - (double)renderX_) / (double)renderWidth_ * (double)1920;
-        int mouseY_ = (double)((double)GetMouseY() - (double)renderY_) / (double)renderHeight_ * (double)1080;
-        
+
         if (GetMouseIsPressed(MOUSEBUTTON_Any)!=0) {
             ClickCallback(mouseX_,mouseY_);
         }
         
-        if (manageMode == 0) {
+        if (viewMode == 0) {
             if (heroes[ActiveHero].attacking == 0) {
                 if (heroes[ActiveHero].skilling == 0) {
                     heroes[ActiveHero].angle = LookAt(heroes[ActiveHero].x,heroes[ActiveHero].y,heroes[ActiveHero].x + (mouseX_-960),heroes[ActiveHero].y + (mouseY_-540));

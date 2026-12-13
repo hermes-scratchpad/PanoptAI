@@ -17,6 +17,7 @@
  */
 
 void Headless_Init(void);          /* Umgebungsvariablen auswerten */
+int  Headless_StartView(void);     /* PANOPTAI_VIEW: 0=Vollbild 1=Raster 2=Helden, -1 = unsetzt */
 int  Headless_ShouldStop(void);    /* !=0, sobald das Frame-Limit erreicht ist */
 void Headless_PostFrame(void);     /* nach FlipBuffers: zaehlen + ggf. capturen */
 
