@@ -60,8 +60,10 @@ static void cv_blend(ArtCv c, int x, int y, uint32_t p) {
 }
 
 static uint32_t mix(uint32_t a, uint32_t b, double t) {
-    unsigned ar=PXR(a),ag=PXG(a),ab=PXB(a),aa=PXA(a);
-    unsigned br=PXR(b),bg=PXG(b),bb=PXB(b),ba=PXA(b);
+    /* KANAEL int: unsigned-Differenz (br-ar) wruecke sonst uber und
+     * (int)(...) ueber INT_MAX => UB (weiss/schwarz-Hausern). */
+    int ar=PXR(a),ag=PXG(a),ab=PXB(a),aa=PXA(a);
+    int br=PXR(b),bg=PXG(b),bb=PXB(b),ba=PXA(b);
     return PX((int)(ar+(br-ar)*t),(int)(ag+(bg-ag)*t),(int)(ab+(bb-ab)*t),
               (int)(aa+(ba-aa)*t));
 }
@@ -253,15 +255,17 @@ static void art_text(ArtCv c, int x, int y, int tw, int th, const char *str, uin
     int len = (int)strlen(str);
     if (len <= 0 || tw <= 0 || th <= 0) return;
     int cw = tw / len; if (cw < 1) cw = 1;
+    int gap = cw / 4; if (gap < 2) gap = 2;      /* Seitenabstand zwischen Buchstaben */
+    int gw = cw - gap; if (gw < 1) gw = 1;
     for (int i = 0; i < len; i++) {
         unsigned char ch = (unsigned char)str[i];
         const unsigned char *rows = (ch < 128) ? F57[ch] : NULL;
         if (!rows) continue;
-        int cx0 = x + i * cw;
+        int cx0 = x + i * cw + gap / 2;
         for (int j = 0; j < th; j++) {
             int sy = j * 7 / th; if (sy > 6) sy = 6;
             unsigned char row = rows[sy];
-            for (int k = 0; k < cw; k++) {
+            for (int k = 0; k < gw; k++) {
                 int sx = k * 5 / cw; if (sx > 4) sx = 4;
                 if (row & (1 << (4 - sx))) cv_set(c, cx0 + k, y + j, color);
             }
@@ -431,8 +435,8 @@ static ArtCv gen_skill_letter(int ch) {
     ArtCv c = cv_new(256, 256);
     if (!c.px) return c;
     char s[2] = { (char)ch, 0 };
-    art_text(c, 52, 54, 160, 160, s, PX(30,25,10,255));   /* Schlagschatten */
-    art_text(c, 48, 48, 160, 160, s, PX(255,214,90,255));
+    art_text(c, 94, 86, 80, 96, s, PX(30,25,10,255));   /* Schlagschatten */
+    art_text(c, 88, 80, 80, 96, s, PX(255,214,90,255));
     return c;
 }
 
@@ -531,8 +535,8 @@ static void stamp_feather(ArtCv c, int rx0, int ry0, double angDeg, int length,
 static ArtCv gen_wing(int side) {
     ArtCv c = cv_new(512, 512);
     if (!c.px) return c;
-    double base = side ? 135.0 : 225.0;
-    int lens[6] = {230, 290, 330, 330, 290, 230};
+    double base = side ? 45.0 : 135.0;   /* unten-rechts bzw. unten-links: gespiegelt */
+    int lens[6] = {150, 190, 215, 215, 190, 150};
     uint32_t ca = PX(240,240,252,255), cb = PX(214,206,238,255);
     for (int i = 0; i < 6; i++) {
         double ang = base + (i - 2.5) * 12.0;
@@ -554,13 +558,28 @@ static ArtCv gen_hand(int left) {
     return c;
 }
 
-/* Top-Down-Kopf:Haarscheibe + Gesichtsansatz zur +x-Seite (Blickrichtung). */
+/* Dreht Buffer 90 Grad gegen den Uhrzeigersinn: die +x-Achse (Blick-
+ * richtung / "vorne") wird dadurch zur -y-Achse (oben), wie im Original. */
+static void rot90ccw(ArtCv c) {
+    if (!c.px || c.w != c.h) return;
+    int n = c.w * c.h;
+    uint32_t *t = (uint32_t *)malloc((size_t)n * 4);
+    if (!t) return;
+    memcpy(t, c.px, (size_t)n * 4);
+    for (int y = 0; y < c.h; y++)
+        for (int x = 0; x < c.w; x++)
+            c.px[(c.w - 1 - x) * c.w + y] = t[y * c.w + x];
+    free(t);
+}
+
+/* Top-Down-Kopf:Haarscheibe + Gesichtsansatz zur -y-Seite (Blickrichtung oben). */
 static ArtCv gen_head(void) {
     ArtCv c = cv_new(256, 256);
     if (!c.px) return c;
     circle_fill(c, 128, 128, 112, PX(70,46,30,255));
     circle_fill(c, 128, 128, 108, PX(96,64,44,255));
     circle_fill(c, 152, 128, 62, PX(232,184,144,255));
+    rot90ccw(c);
     return c;
 }
 
@@ -618,6 +637,7 @@ static ArtCv gen_sword(void) {
     for (int i = 0; i < 4; i++) fill_rect(c, 206 + i * 14, 246, 4, 20, PX(60,38,22,255));
     circle_fill(c, 186, 256, 15, PX(198,158,62,255));
     circle_fill(c, 182, 251, 5, PX(232,202,122,255));
+    rot90ccw(c);   /* Klinge zeigt nach oben (-y) = Blickrichtung */
     return c;
 }
 
@@ -630,6 +650,7 @@ static ArtCv gen_staff(void) {
     circle_fill(c, 402, 222, 4, PX(210,255,255,255));
     circle_fill(c, 452, 292, 4, PX(210,255,255,255));
     circle_fill(c, 436, 210, 3, PX(210,255,255,255));
+    rot90ccw(c);   /* Schaft vertikal, Orchis oben */
     return c;
 }
 
@@ -648,6 +669,7 @@ static ArtCv gen_bow(void) {
     int ty = (int)(168 * sin(62.0 * M_PI / 180.0) + 0.5);
     thick_line(c, 247, 256 - ty, 247, 256 + ty, 4, PX(210,210,216,255));
     round_rect_fill(c, 322, 236, 28, 40, 8, PX(84,52,32,255));
+    rot90ccw(c);   /* Bogen oeffnet nach oben (-y) */
     return c;
 }
 

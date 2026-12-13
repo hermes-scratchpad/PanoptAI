@@ -1185,12 +1185,15 @@ void DrawHeroGUI(int hero) {
     DrawImageScaled(Texture_Potion_BG,pos_x1,pox_y,size,size);
     DrawImageScaled(Texture_Potion_BG,pos_x2,pox_y,size,size);
     DrawImageScaled(Texture_Potion_BG,pos_x3,pox_y,size,size);
-    DrawImageScaled(PotionTexture(heroes[hero].equip[EQ_BOTTLE1 + 0],heroes[hero].potionState[0]),pos_x1,pox_y,size,size);
-    DrawImageScaled(PotionTexture(heroes[hero].equip[EQ_BOTTLE1 + 1],heroes[hero].potionState[1]),pos_x2,pox_y,size,size);
-    DrawImageScaled(PotionTexture(heroes[hero].equip[EQ_BOTTLE1 + 2],heroes[hero].potionState[2]),pos_x3,pox_y,size,size);
-    DrawImageScaled(Texture_Potion_1,pos_x1,pox_y,size,size);
-    DrawImageScaled(Texture_Potion_2,pos_x2,pox_y,size,size);
-    DrawImageScaled(Texture_Potion_3,pos_x3,pox_y,size,size);
+    for (int i = 0; i < 3; i++) {
+        int px_ = (i == 0) ? pos_x1 : ((i == 1) ? pos_x2 : pos_x3);
+        int item = heroes[hero].equip[EQ_BOTTLE1 + i];
+        const struct itemDef *pdef = (item != 0) ? ItemGet(item) : NULL;
+        if (pdef)
+            DrawImageScaled(ArtItemIcon(pdef->id), px_, pox_y, size, size);
+        else
+            DrawImageScaled(PotionTexture(item, heroes[hero].potionState[i]), px_, pox_y, size, size);
+    }
     
     
     DrawImageScaled(BarTexture,20,20,320,150);
@@ -2025,7 +2028,10 @@ void GameMain(void) {
             }
         } else if (viewMode==1) {
             DrawOutput(Canvas);
-            DrawImage(CanvasBG,0,0,renderWidth,renderHeight);
+            /* Hintergrund: bewusster Fill statt CanvasBG-Textur — der SW-Renderer
+             * rendert grosse opaque CreateImageFromPixels-Texturen auf Render-
+             * Targets als Weiss (Upstream-Verhalten); FillRect ist pixeltreu. */
+            FillRect(0, 0, renderWidth, renderHeight, RGBA(30, 30, 42, 255));
             for (int slot=0; slot<4; slot++) {
                 int h = ActiveHeroSlots[slot];
                 int cv = EnsureHeroCanvas(h);
@@ -2041,7 +2047,10 @@ void GameMain(void) {
             DrawViewTopBar();
         } else {
             DrawOutput(Canvas);
-            DrawImage(CanvasBG,0,0,renderWidth,renderHeight);
+            /* Hintergrund: bewusster Fill statt CanvasBG-Textur — der SW-Renderer
+             * rendert grosse opaque CreateImageFromPixels-Texturen auf Render-
+             * Targets als Weiss (Upstream-Verhalten); FillRect ist pixeltreu. */
+            FillRect(0, 0, renderWidth, renderHeight, RGBA(30, 30, 42, 255));
             DrawHeroesView();
             DrawViewTopBar();
         }
