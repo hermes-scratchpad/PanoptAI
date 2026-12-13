@@ -609,7 +609,8 @@ static ArtCv gen_monster(void) {
     return c;
 }
 
-/* Pfeil entlang +x (magic = energiegeladen), 512x512, zentriert. */
+/* Projektil-Texturen, 512x512, zentriert. Normaler Pfeil zeigt nach oben (-y,
+ * wie die Waffen); der magische "Pfeil" ist eine kleine blaue Magiekugel. */
 static ArtCv gen_arrow(int magic) {
     ArtCv c = cv_new(512, 512);
     if (!c.px) return c;
@@ -621,16 +622,13 @@ static ArtCv gen_arrow(int magic) {
         int f2[6] = {108,256, 150,278, 154,262};
         poly_fill(c, f1, 3, PX(222,222,228,255));
         poly_fill(c, f2, 3, PX(222,222,228,255));
+        rot90ccw(c);   /* Pfeilspitze zeigt nach oben (-y) = Flugrichtung */
     } else {
-        glow_disc(c, 250, 256, 130, PX(0,255,255,255), 42);
-        thick_line(c, 110, 256, 368, 256, 8, PX(90,220,255,255));
-        glow_disc(c, 410, 256, 64, PX(120,255,255,255), 95);
-        int head[6] = {378,242, 448,256, 378,270};
-        poly_fill(c, head, 3, PX(230,252,255,255));
-        int f1[6] = {108,256, 150,236, 154,250};
-        int f2[6] = {108,256, 150,276, 154,262};
-        poly_fill(c, f1, 3, PX(120,230,255,150));
-        poly_fill(c, f2, 3, PX(120,230,255,150));
+        /* Magiekugel: weicher blauer Schein + radiale Kugel mit hellem Kern.
+         * Im Spiel 0.5x skaliert → Kugel-Durchmesser ~64px = Heldengroesse. */
+        glow_disc(c, 256, 256, 150, PX(40,80,255,255), 60);
+        radial_disc(c, 256, 256, 64, PX(225,240,255,255), PX(18,52,190,255));
+        circle_fill(c, 240, 240, 18, PX(245,250,255,255)); /* Lichtreflex */
     }
     return c;
 }
