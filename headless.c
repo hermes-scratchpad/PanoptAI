@@ -20,8 +20,19 @@ static long headlessShotAt[64];
 static int  headlessShotAtCount   = 0;
 static long headlessFrameNo       = 0;
 static int  headlessStartView     = -1;  /* PANOPTAI_VIEW: Start-Ansicht */
+static long headlessDebugChests   = 0;   /* PANOPTAI_DEBUGCHESTS: Kisten für UI-Check */
+static char headlessDebugKey      = 0;   /* PANOPTAI_DEBUGKEY…: Taste injizieren */
+static long headlessDebugKeyAt    = -1;  /* PANOPTAI_DEBUGKEYAT: Frame (Default 10) */
 
 int Headless_StartView(void) { return headlessStartView; }
+long Headless_DebugChests(void) { return headlessDebugChests; }
+
+/* Injected-Test-Taste: gibt `key` genau bei Frame `at` zurück, sonst 0. */
+int Headless_PollDebugKey(long frame)
+{
+    if (headlessDebugKey && frame == headlessDebugKeyAt) return headlessDebugKey;
+    return 0;
+}
 
 void Headless_Init(void)
 {
@@ -32,6 +43,21 @@ void Headless_Init(void)
     headlessShotAtCount = 0;
     headlessFrameNo     = 0;
     headlessStartView   = -1;
+    headlessDebugChests = 0;
+    headlessDebugKey    = 0;
+    headlessDebugKeyAt  = -1;
+
+    e = getenv("PANOPTAI_DEBUGKEY");
+    if (e && *e) headlessDebugKey = e[0];
+    e = getenv("PANOPTAI_DEBUGKEYAT");
+    if (e && *e) { long v = atol(e); if (v >= 0) headlessDebugKeyAt = v; }
+    if (headlessDebugKey && headlessDebugKeyAt < 0) headlessDebugKeyAt = 10;
+
+    e = getenv("PANOPTAI_DEBUGCHESTS");
+    if (e && *e) {
+        long v = atol(e);
+        if (v > 0) headlessDebugChests = v;
+    }
 
     e = getenv("PANOPTAI_VIEW");
     if (e && *e) {

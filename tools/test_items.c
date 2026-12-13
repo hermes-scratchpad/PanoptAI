@@ -6,6 +6,7 @@
 #include "items.h"
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 static int failures = 0;
 
@@ -104,6 +105,96 @@ int main(void)
     CHECK(strcmp(EquipSlotName(EQ_SECONDARY), "Sekundärwaffe") == 0, "Slot-Name Sekundärwaffe");
     CHECK(strcmp(EquipSlotName(EQ_BOTTLE3), "Flasche 3") == 0, "Slot-Name Flasche 3");
     CHECK(EquipSlotName(-1) != NULL && EquipSlotName(EQUIP_SLOTS) != NULL, "Slot-Name außerhalb -> ?");
+
+    /* ---- Kisten: Katalog (12 Platzhalter-Items, 2 pro Tier) ---- */
+    for (int t = 0; t < CHEST_TIERS; t++) {
+        int id0 = ChestLootItem(t, 0), id1 = ChestLootItem(t, 1);
+        CHECK(id0 == 30 + t * 2 && id1 == id0 + 1, "Loot-ID-Paar Tier %d", t);
+        const struct itemDef *d0 = ItemGet(id0), *d1 = ItemGet(id1);
+        CHECK(d0 && d0->type == IT_LOOT, "Loot %d ist IT_LOOT", id0);
+        CHECK(d1 && d1->type == IT_LOOT, "Loot %d ist IT_LOOT", id1);
+        /* Loot passt in KEINEN Ausrüstungs-Slot */
+        int fits = 0;
+        for (int s = 0; s < EQUIP_SLOTS; s++)
+            if (ItemFitsSlot(id0, s, CLASS_Knight)) fits++;
+        CHECK(fits == 0, "Loot %d passt in keinen Equip-Slot", id0);
+    }
+    CHECK(ChestTierDenom(CHEST_NORMAL) == 10 && ChestTierDenom(CHEST_MAGICAL) == 100 &&
+          ChestTierDenom(CHEST_RARE) == 1000 && ChestTierDenom(CHEST_UNIQUE) == 10000 &&
+          ChestTierDenom(CHEST_BOSS) == 100000 && ChestTierDenom(CHEST_LEGENDARY) == 1000000,
+          "Drop-Nenner 10/100/1k/10k/100k/1M");
+    CHECK(ChestTierName(CHEST_NORMAL) != NULL && ChestTierColor(CHEST_LEGENDARY) == 0xFF69B4,
+          "Tier-Name/Farbe verfügbar");
+
+    /* ---- Kisten: Drop-Statistik (seeded, deterministisch) ---- */
+    ChestsSeed(12345u);
+    {
+        int chests[CHEST_TIERS] = {0};
+        const long N = 2000000;
+        for (long i = 0; i < N; i++) ChestsRollKill(chests, 0); /* cap 0 = unbegrenzt */
+        long expect[CHEST_TIERS];
+        for (int t = 0; t < CHEST_TIERS; t++) expect[t] = N / ChestTierDenom(t);
+        /* Toleranz: max(±15%, Poisson-Rauschen 3σ+2) — bei kleinen Expected
+         * Werten (legendär: 2 pro 2M Tods) dominiert die Statistik-Streuung. */
+        for (int t = 0; t < CHEST_TIERS; t++) {
+            long tol = expect[t] / 5;
+            long pois = (long)(3.0 * sqrt((double)expect[t]) + 2.0);
+            if (pois > tol) tol = pois;
+            CHECK(chests[t] >= expect[t] - tol && chests[t] <= expect[t] + tol,
+                  "Drop-Rate Tier %d: %ld ~ erwartet %ld (±%ld)", t, (long)chests[t], expect[t], tol);
+        }
+    }
+
+    /* ---- Kisten: Cap wird erzwungen ---- */
+    ChestsSeed(999u);
+    {
+        int chests[CHEST_TIERS] = {0};
+        const int CAP = 10;
+        for (int i = 0; i < 100000; i++) ChestsRollKill(chests, CAP);
+        CHECK(ChestsTotal(chests) == CAP, "Cap erzwungen: Gesamt == %d (ist %d)", CAP, ChestsTotal(chests));
+    }
+
+    /* ---- Kisten: Öffnen -> gestapelte Items im Inventar ---- */
+    PlayerInvClear();
+    ChestsSeed(7u);
+    {
+        int chests[CHEST_TIERS] = {0};
+        chests[CHEST_NORMAL] = 50;
+        chests[CHEST_MAGICAL] = 20;
+        chests[CHEST_RARE] = 5;
+        int opened = ChestsOpenHero(chests);
+        CHECK(opened == 75, "Öffnen: 75 Kisten -> 75 Items (ist %d)", opened);
+        CHECK(ChestsTotal(chests) == 0, "Öffnen: Zähler auf 0");
+        /* Alle Beute-Items sind IT_LOOT und gestapelt */
+        int lootSlots = 0, stacked = 0, maxStack = 0;
+        for (int s = 0; s < PLAYER_INV_SLOTS; s++) {
+            int id = PlayerInvGet(s);
+            if (id == 0) continue;
+            const struct itemDef *d = ItemGet(id);
+            CHECK(d && d->type == IT_LOOT, "Inventar-Slot %d = IT_LOOT", s);
+            int st = PlayerInvGetStack(s);
+            CHECK(st >= 1, "Stapel >= 1");
+            if (st > 1) stacked++;
+            if (st > maxStack) maxStack = st;
+            lootSlots++;
+        }
+        CHECK(lootSlots <= PLAYER_INV_SLOTS, "Loot-Slots <= Inventargröße");
+        CHECK(stacked > 0 && maxStack > 1, "Stapelung wirkt (max. Stapel %d)", maxStack);
+        /* 75 Items auf max. 12 verschiedenen IDs -> Mindestens ein Stapel > 1 (Pigeonhole) */
+        CHECK(maxStack >= 7, "75 Items auf <=12 IDs -> max. Stapel >= 7 (ist %d)", maxStack);
+    }
+
+    /* ---- Kisten: Inventar voll -> Öffnen bleibt erhalten ---- */
+    PlayerInvClear();
+    for (int i = 0; i < PLAYER_INV_SLOTS; i++) PlayerInvSet(i, 1); /* voll mit Tränken */
+    {
+        int chests[CHEST_TIERS] = {0};
+        chests[CHEST_NORMAL] = 5;
+        int opened = ChestsOpenHero(chests);
+        CHECK(opened == 0, "Volles Inventar: keine Kiste öffnet (ist %d)", opened);
+        CHECK(chests[CHEST_NORMAL] == 5, "Kisten bleiben liegen bei vollem Inventar");
+    }
+    PlayerInvClear();
 
     printf("\n%s (%d Fehler)\n", failures == 0 ? "ALLE TESTS BESTANDEN" : "TEST FEHLGESCHLAGEN", failures);
     return failures == 0 ? 0 : 1;

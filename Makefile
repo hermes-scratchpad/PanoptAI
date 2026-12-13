@@ -19,7 +19,7 @@ tools/render_map: tools/render_map.c maplayout.c maplayout.h
 	$(CC) $(CFLAGS) -o $@ tools/render_map.c maplayout.c $(LDFLAGS)
 
 tools/test_items: tools/test_items.c items.c items.h
-	$(CC) $(CFLAGS) -I. -o $@ tools/test_items.c items.c
+	$(CC) $(CFLAGS) -I. -o $@ tools/test_items.c items.c -lm
 
 tools/test_art: tools/test_art.c art.c items.c items.h art.h
 	$(CC) $(CFLAGS) -I. -o $@ tools/test_art.c art.c items.c -lm

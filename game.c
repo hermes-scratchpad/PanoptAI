@@ -97,6 +97,7 @@ struct heroClass {
     char name[32];               /* Helden-Name (Helden-Ansicht) */
     int equip[EQUIP_SLOTS];      /* 14 Ausrüstungs-Slots (items.h); 11-13 = Flaschen */
     int potionState[3];
+    int chests[CHEST_TIERS];      /* gesammelte, ungeöffnete Kisten pro Typ */
     int GameCleared;
     int GameLost;
     int GameCooldown;
@@ -147,6 +148,7 @@ void ClearHero(int hero) {
     heroes[hero].skillSlots[2] = 0;
     heroes[hero].skillSlots[3] = 0;
     for (int e = 0; e < EQUIP_SLOTS; e++) heroes[hero].equip[e] = 0;
+    for (int t = 0; t < CHEST_TIERS; t++) heroes[hero].chests[t] = 0;
     heroes[hero].name[0] = 0;
     heroes[hero].potionState[0] = 0;
     heroes[hero].potionState[1] = 0;
@@ -168,6 +170,7 @@ int preGenConf = 1;             /* 1 = separater Pre-Gen-Thread */
 int chunkMemoryMBConf = 0;      /* Chunk-Cache-Kontingent in MB; 0 = automatisch */
 int chunkTimeoutMsConf = 0;     /* Chunk-Timeout in ms; 0 = aus */
 int monsterIdleRange = 4000;    /* Monster außer dieser Distanz zum Helden: idle */
+int chestCapConf = 10;          /* Max. ungeöffnete Kisten pro Held (0 = unbegrenzt) */
 
 void DrawImageScaled(int ImageID, double x, double y, double w, double h) {
     DrawImage(ImageID,x*scale,y*scale,w*scale,h*scale);
@@ -595,6 +598,9 @@ void MonsterDies(int hero,int monster) {
                 mapdata[map].monsterHealth[monster] = 0;
                 mapdata[map].monsterAlive[monster] = 0;
                 FillPotions(hero);
+                /* Kisten-Drop: pro Typ unabhängig würfeln; Cap pro Held
+                 * (chestCap) -> bei erreichtem Maximum wird verworfen. */
+                ChestsRollKill(heroes[hero].chests, chestCapConf);
                 if (mapdata[map].monsterBoss[monster] != 0) {
                     // Hero wins Map
                     //StartMap(hero,heroes[hero].map);
@@ -1474,6 +1480,7 @@ void InitSettings(void) {
         { "chunkMemoryMB",    &chunkMemoryMBConf },
         { "chunkTimeoutMs",   &chunkTimeoutMsConf },
         { "monsterIdleRange", &monsterIdleRange },
+        { "chestCap",         &chestCapConf },
     //  { "Setting",          &Variable},
     };
     const size_t n = sizeof(settings) / sizeof(settings[0]);
@@ -1862,16 +1869,19 @@ static void DrawHeroesView(void) {
     int hero = SelectedHero;
     int heroValid = (hero >= 0 && hero < MAX_HEROES && heroes[hero].isHero);
 
-    /* Links: Helden-Liste (bis 16 Zeilen) */
+    /* Links: Helden-Liste (bis 16 Zeilen); pro Held Kisten-Gesamt X/cap */
     UI_Panel(20, 100, 400, 960, UI_BG_PANEL);
     UI_Text(40, 112, 3, UI_ACCENT, "HELDEN");
     for (int i = 0; i < MAX_HEROES; i++) {
-        char label[64];
+        char label[128];
         int y = 160 + i * 56;
-        if (i < n && heroes[i].isHero)
-            snprintf(label, sizeof(label), "%02d %s (%s)", i + 1, heroes[i].name, ClassName(heroes[i].class));
-        else
+        if (i < n && heroes[i].isHero) {
+            int total = ChestsTotal(heroes[i].chests);
+            snprintf(label, sizeof(label), "%02d %s (%s) K:%d/%d", i + 1, heroes[i].name,
+                     ClassName(heroes[i].class), total, chestCapConf);
+        } else {
             snprintf(label, sizeof(label), "%02d LEER", i + 1);
+        }
         UI_Button(36, y, 368, 48, label, 2, UIID_HERO0 + i);
         if (i == SelectedHero && heroes[i].isHero)
             UI_Frame(33, y - 3, 374, 54, 3, UI_ACCENT_EXT);
@@ -1917,6 +1927,12 @@ static void DrawHeroesView(void) {
         if (item != 0) {
             const struct itemDef *def = ItemGet(item);
             if (def) DrawImageScaled(ArtItemIcon(def->id), bx + 8, by + 8, 60, 60);
+            int st = PlayerInvGetStack(slot);
+            if (st > 1) {   /* Stapel-Anzeige */
+                char sb[16];
+                snprintf(sb, sizeof(sb), "x%d", st);
+                UI_Text(bx + 40, by + 56, 2, UI_ACCENT_EXT, sb);
+            }
         }
     }
     /* Hover-Info + Status + Helden-Stats */
@@ -1947,6 +1963,26 @@ static void DrawHeroesView(void) {
             UI_Text(1220, 610, 2, UI_TEXT_DIM, "KLICK: ITEM WECHSELN DIE SEITE");
         } else {
             UI_Text(1220, 570, 2, UI_TEXT_DIM, "KEIN HELD GEWÄHLT");
+        }
+
+        /* Kisten-Liste: 6 Typen mit Anzahl (gewählter Held) + Gesamt/cap.
+         * G = alle Kisten aller Helden öffnen -> Beute ins Inventar. */
+        UI_Text(1220, 660, 3, UI_ACCENT, "KISTEN");
+        for (int t = 0; t < CHEST_TIERS; t++) {
+            int y = 700 + t * 52;
+            int cnt = heroValid ? heroes[hero].chests[t] : 0;
+            int icon = ArtItemIcon(ChestLootItem(t, 0));
+            if (icon) DrawImageScaled(icon, 1220, y, 40, 40);
+            UI_Text(1272, y + 12, 2, ChestTierColor(t), ChestTierName(t));
+            char cntbuf[32];
+            snprintf(cntbuf, sizeof(cntbuf), "%d", cnt);
+            UI_Text(1620, y + 12, 2, cnt > 0 ? UI_TEXT : UI_TEXT_DIM, cntbuf);
+        }
+        {
+            char tot[64];
+            int total = heroValid ? ChestsTotal(heroes[hero].chests) : 0;
+            snprintf(tot, sizeof(tot), "GESAMT: %d/%d   G-TASTE ÖFFNET ALLES", total, chestCapConf);
+            UI_Text(1220, 700 + CHEST_TIERS * 52 + 8, 2, total >= chestCapConf && chestCapConf > 0 ? UI_ACCENT_EXT : UI_TEXT_DIM, tot);
         }
     }
 }
@@ -1990,6 +2026,17 @@ void GameMain(void) {
         viewMode = (hv >= 0 && hv <= 2) ? hv : 1;
     }
     TestGame();
+    {   /* Debug: Kisten für UI-Verifikation verteilt (PANOPTAI_DEBUGCHESTS);
+         * muss NACH TestGame() laufen, das die Helden definiert. */
+        long dbg = Headless_DebugChests();
+        if (dbg > 0) {
+            for (int i = 0; i < MAX_HEROES; i++) {
+                if (!heroes[i].isHero) continue;
+                for (int t = 0; t < CHEST_TIERS; t++)
+                    heroes[i].chests[t] = (int)(dbg / CHEST_TIERS) + (t < (int)(dbg % CHEST_TIERS) ? 1 : 0);
+            }
+        }
+    }
     
     while (!ShouldQuit() && !Headless_ShouldStop()) {
         
@@ -2057,7 +2104,19 @@ void GameMain(void) {
         ProcessUIClicks();
         
         int key = GetKey();
+        {   /* Headless-Test: injizierte Taste (PANOPTAI_DEBUGKEY) */
+            int dk = Headless_PollDebugKey(engineStep);
+            if (dk && key == 0) key = dk;
+        }
         if (key==27) { MG_Shutdown(); return; }
+        if (key=='g') {
+            /* Alle Kisten aller Helden öffnen -> Beute ins Spieler-Inventar */
+            int opened = 0;
+            for (int i = 0; i < MAX_HEROES; i++)
+                if (heroes[i].isHero) opened += ChestsOpenHero(heroes[i].chests);
+            if (opened > 0) SetStatus("%d KISTEN GEÖFFNET: %d ITEMS IM INVENTAR", opened, opened);
+            else SetStatus("KEINE KISTEN VORHANDEN");
+        }
         if (key=='y') {
             ActiveHero = 0;
             viewMode = 0;

@@ -13,6 +13,106 @@
 #include "items.h"
 #include <string.h>
 
+/* =====================================================================
+ * Kisten-RNG: xorshift64. Default-Seed ist fest -> deterministische
+ * Spielläufe (das Spiel ruft wie bisher kein srand auf). Tests seeden
+ * explizit über ChestsSeed().
+ * ===================================================================== */
+static unsigned long long g_chestRng = 0x9E3779B97F4A7C15ULL;
+
+void ChestsSeed(unsigned seed)
+{
+    g_chestRng = (unsigned long long)seed ? (unsigned long long)seed : 1;
+}
+
+static unsigned long long chest_rand64(void)
+{
+    unsigned long long x = g_chestRng;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    g_chestRng = x ? x : 1;
+    return g_chestRng;
+}
+
+/* =====================================================================
+ * Kisten-Typen: Name, Farbe, Drop-Nenner (1/Drop-Chance pro Tod)
+ * ===================================================================== */
+static const struct { const char *name; int color; long denom; } ChestTiers[CHEST_TIERS] = {
+    { "NORMALE",     0x909090, 10L },
+    { "MAGISCHE",    0x4488FF, 100L },
+    { "SELTENE",     0xFFD700, 1000L },
+    { "EINZIGARTIGE",0xFF8800, 10000L },
+    { "BOSS",        0xE03030, 100000L },
+    { "LEGENDAERE",  0xFF69B4, 1000000L },
+};
+
+const char *ChestTierName(int tier)
+{
+    if (tier < 0 || tier >= CHEST_TIERS) return "?";
+    return ChestTiers[tier].name;
+}
+
+int ChestTierColor(int tier)
+{
+    if (tier < 0 || tier >= CHEST_TIERS) return 0x000000;
+    return ChestTiers[tier].color;
+}
+
+long ChestTierDenom(int tier)
+{
+    if (tier < 0 || tier >= CHEST_TIERS) return 1;
+    return ChestTiers[tier].denom;
+}
+
+/* Platzhalter-Beute-Items: 2 pro Tier, IDs 30..41 (30+2*tier+which).
+ * Namen + Farben unten im Item-Katalog (IT_LOOT). */
+int ChestLootItem(int tier, int which)
+{
+    if (tier < 0 || tier >= CHEST_TIERS) return 0;
+    which &= 1;
+    return 30 + tier * 2 + which;
+}
+
+int ChestsTotal(const int *chests)
+{
+    int n = 0;
+    for (int t = 0; t < CHEST_TIERS; t++) n += chests[t];
+    return n;
+}
+
+int ChestsRollKill(int *chests, int cap)
+{
+    int added = 0;
+    int total = ChestsTotal(chests);
+    for (int t = 0; t < CHEST_TIERS; t++) {
+        long denom = ChestTiers[t].denom;
+        if ((long)(chest_rand64() % (unsigned long long)denom) == 0) {
+            if (cap <= 0 || total < cap) {   /* Cap erreicht -> Drop verwerfen */
+                chests[t]++;
+                total++;
+                added++;
+            }
+        }
+    }
+    return added;
+}
+
+int ChestsOpenHero(int *chests)
+{
+    int opened = 0;
+    for (int t = 0; t < CHEST_TIERS; t++) {
+        while (chests[t] > 0) {
+            int which = (int)(chest_rand64() & 1);
+            int id = ChestLootItem(t, which);
+            if (PlayerInvAddStacked(id) < 0) break; /* Inventar voll -> Kiste bleibt liegen */
+            chests[t]--;
+            opened++;
+        }
+    }
+    return opened;
+}
+
 static const struct itemDef ItemCatalog[] = {
     { 0, "LEER",            0,        -1,   0, 0x000000 },
     { 1, "Leiltrank",       IT_POTION,-1,   0, 0xCC3333 },
@@ -26,8 +126,21 @@ static const struct itemDef ItemCatalog[] = {
     {23, "Brustpanzer",     IT_CHEST, -1,   0, 0x4682B4 },
     {24, "Handschuhe",       IT_GLOVES,-1,   0, 0x6B4226 },
     {25, "Schuhe",          IT_BOOTS, -1,   0, 0x3B2F2F },
-    {26, "Halskette",       IT_AMULET,-1,   0, 0xFFD700 },
-    {27, "Ring",            IT_RING,  -1,   0, 0xB76E79 },
+    { 26, "Halskette",       IT_AMULET,-1,   0, 0xFFD700 },
+    { 27, "Ring",            IT_RING,  -1,   0, 0xB76E79 },
+    /* Kisten-Beute (Platzhalter, 2 pro Tier, stackbar): IDs 30..41 */
+    { 30, "Normale Beute I",       IT_LOOT, -1, 0, 0x909090 },
+    { 31, "Normale Beute II",      IT_LOOT, -1, 0, 0x909090 },
+    { 32, "Magische Beute I",      IT_LOOT, -1, 0, 0x4488FF },
+    { 33, "Magische Beute II",     IT_LOOT, -1, 0, 0x4488FF },
+    { 34, "Seltene Beute I",       IT_LOOT, -1, 0, 0xFFD700 },
+    { 35, "Seltene Beute II",      IT_LOOT, -1, 0, 0xFFD700 },
+    { 36, "Einzigartige Beute I",  IT_LOOT, -1, 0, 0xFF8800 },
+    { 37, "Einzigartige Beute II", IT_LOOT, -1, 0, 0xFF8800 },
+    { 38, "Boss-Beute I",          IT_LOOT, -1, 0, 0xE03030 },
+    { 39, "Boss-Beute II",         IT_LOOT, -1, 0, 0xE03030 },
+    { 40, "Legendäre Beute I",     IT_LOOT, -1, 0, 0xFF69B4 },
+    { 41, "Legendäre Beute II",    IT_LOOT, -1, 0, 0xFF69B4 },
 };
 #define ITEM_CATALOG_COUNT ((int)(sizeof(ItemCatalog)/sizeof(ItemCatalog[0])))
 
@@ -82,14 +195,32 @@ int HeroAttackPower(const int *equip)
 
 /* ---- Spieler-Inventar (universelle Slots) ---- */
 static int PlayerInv[PLAYER_INV_SLOTS];
+static int PlayerInvStack[PLAYER_INV_SLOTS];   /* parallel: Stapelgröße */
 
 int PlayerInvAdd(int itemID)
 {
     if (itemID == 0) return -1;
     for (int i = 0; i < PLAYER_INV_SLOTS; i++) {
-        if (PlayerInv[i] == 0) { PlayerInv[i] = itemID; return i; }
+        if (PlayerInv[i] == 0) { PlayerInv[i] = itemID; PlayerInvStack[i] = 1; return i; }
     }
     return -1; /* voll */
+}
+
+/* Kisten-Beute: gleiche Item-IDs stapeln; sonst erster freier Slot. */
+int PlayerInvAddStacked(int itemID)
+{
+    if (itemID == 0) return -1;
+    for (int i = 0; i < PLAYER_INV_SLOTS; i++) {
+        if (PlayerInv[i] == itemID) { PlayerInvStack[i]++; return i; }
+    }
+    return PlayerInvAdd(itemID);
+}
+
+int PlayerInvGetStack(int slot)
+{
+    if (slot < 0 || slot >= PLAYER_INV_SLOTS) return 0;
+    if (PlayerInv[slot] == 0) return 0;
+    return PlayerInvStack[slot] > 0 ? PlayerInvStack[slot] : 1;
 }
 
 int PlayerInvGet(int slot)
@@ -102,6 +233,7 @@ void PlayerInvSet(int slot, int itemID)
 {
     if (slot < 0 || slot >= PLAYER_INV_SLOTS) return;
     PlayerInv[slot] = itemID;
+    PlayerInvStack[slot] = (itemID != 0) ? 1 : 0;
 }
 
 int PlayerInvCount(void)
@@ -114,6 +246,7 @@ int PlayerInvCount(void)
 void PlayerInvClear(void)
 {
     memset(PlayerInv, 0, sizeof(PlayerInv));
+    memset(PlayerInvStack, 0, sizeof(PlayerInvStack));
 }
 
 void PlayerInvSeedDefault(void)

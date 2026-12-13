@@ -52,6 +52,37 @@
 #define ITEM_NONE           0
 #define ITEM_LEITRANK       1   /* == POTION_Health (1) */
 #define ITEM_MANATRANK       2   /* == POTION_Mana    (2) */
+#define IT_LOOT             11  /* Kisten-Beute (stackbar, passt in keinen Equip-Slot) */
+
+/* =====================================================================
+ * Kisten-System: 6 Typen mit Seltenheits-Drop-Chancen.
+ * Bei jedem Monster-Tod wird pro Typ unabhängig gewürfelt (p = 1/Nenner).
+ * ===================================================================== */
+#define CHEST_TIERS 6
+#define CHEST_NORMAL     0   /* grau      1/10     */
+#define CHEST_MAGICAL    1   /* blau      1/100    */
+#define CHEST_RARE       2   /* gelb      1/1k     */
+#define CHEST_UNIQUE     3   /* orange    1/10k    */
+#define CHEST_BOSS       4   /* rot       1/100k   */
+#define CHEST_LEGENDARY  5   /* rosa     1/1M     */
+
+const char *ChestTierName(int tier);     /* UI-Name (VERSALIEN) */
+int         ChestTierColor(int tier);    /* 0xRRGGBB */
+long        ChestTierDenom(int tier);    /* Drop-Nenner (10, 100, ...) */
+int         ChestLootItem(int tier, int which); /* Platzhalter-Item-ID (which 0|1) */
+
+/* RNG (xorshift64, in items.c): Seed für reproduzierbare Tests; Default ist
+ * fest -> Spielläufe bleiben deterministisch (wie das Spiel ohne srand). */
+void ChestsSeed(unsigned seed);
+/* Ein Monster-Tod: pro Tier unabhängig würfeln; nur unter Cap legen.
+ * Gibt zurück, wie viele Kisten tatsächlich dazugekommen sind (0 = alles
+ * verworfen, weil Cap erreicht). chests[] muss CHEST_TIERS entries haben. */
+int  ChestsRollKill(int *chests, int cap);
+int  ChestsTotal(const int *chests);
+/* Alle Kisten eines Helden öffnen: pro Kiste zufällig ein Platzhalter-Item
+ * des Tiers ins Spieler-Inventar (gestapelt), Zähler auf 0. Gibt Anzahl
+ * geöffneter Kisten zurück. */
+int  ChestsOpenHero(int *chests);
 
 struct itemDef {
     int  id;
@@ -80,6 +111,10 @@ void PlayerInvSet(int slot, int itemID);
 int  PlayerInvCount(void);
 void PlayerInvClear(void);
 void PlayerInvSeedDefault(void);         /* Start-Inhalt fürs Ausprobieren */
+/* Stapel-Support (Kisten-Beute): gleiche Item-IDs werden gestapelt. */
+int  PlayerInvAddStacked(int itemID);   /* vorhandenen Stapel erhöhen oder
+                                            freier Slot; -1 wenn voll */
+int  PlayerInvGetStack(int slot);        /* Stapelgröße (1 wenn Einzel-Item) */
 
 /* Transfer Held <-> Inventar. Gibt zurück, ob etwas verschoben wurde. */
 int  TransferHeroToInv(int *equip, int slot);

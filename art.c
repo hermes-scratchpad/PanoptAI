@@ -842,6 +842,31 @@ static ArtCv gen_icon_ring(int col) {
     return c;
 }
 
+/* Kisten-Icon (Kisten-Beute): Kasten mit Deckel, Beschlägen + Tier-Farbe */
+static ArtCv gen_icon_crate(int col) {
+    ArtCv c = cv_new(128, 128);
+    if (!c.px) return c;
+    uint32_t base = rgb_of(col);
+    uint32_t wood = PX(122,82,48,255);
+    uint32_t woodDark = PX(84,54,30,255);
+    /* Korpus */
+    fill_rect(c, 24, 56, 80, 48, wood);
+    fill_rect(c, 24, 56, 80, 6, woodDark);
+    fill_rect(c, 24, 98, 80, 6, woodDark);
+    /* Deckel (gewölbt) */
+    ellipse_fill(c, 64, 52, 40, 18, darken(base, 0.15));
+    fill_rect(c, 24, 50, 80, 8, base);
+    /* senkrechte Bohlenfugen */
+    for (int x = 40; x < 104; x += 16) fill_rect(c, x, 62, 2, 36, woodDark);
+    /* Beschläge / Riegel in Tier-Farbe */
+    fill_rect(c, 28, 62, 6, 36, base);
+    fill_rect(c, 94, 62, 6, 36, base);
+    fill_rect(c, 58, 58, 12, 14, base);          /* Schloss */
+    circle_fill(c, 64, 64, 3, PX(255,235,150,255));
+    outline_pass(c, PX(28,28,38,255)); outline_pass(c, PX(28,28,38,255));
+    return c;
+}
+
 static ArtCv gen_item_icon(int itemID) {
     const struct itemDef *it = ItemGet(itemID);
     if (!it || it->id == 0) return (ArtCv){0, 0, NULL};
@@ -860,6 +885,7 @@ static ArtCv gen_item_icon(int itemID) {
         case IT_BOOTS:  return gen_icon_boots(col);
         case IT_AMULET: return gen_icon_amulet(col);
         case IT_RING:   return gen_icon_ring(col);
+        case IT_LOOT:    return gen_icon_crate(col);
     }
     return (ArtCv){0, 0, NULL};
 }
