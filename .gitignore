@@ -9,3 +9,7 @@ game_dbg
 
 # Test/screenshot output
 shots/
+tools/test_layouts
+tools/render_map
+tools/test_items
+tools/test_font
