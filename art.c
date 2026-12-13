@@ -266,7 +266,7 @@ static void art_text(ArtCv c, int x, int y, int tw, int th, const char *str, uin
             int sy = j * 7 / th; if (sy > 6) sy = 6;
             unsigned char row = rows[sy];
             for (int k = 0; k < gw; k++) {
-                int sx = k * 5 / cw; if (sx > 4) sx = 4;
+                int sx = k * 5 / gw; if (sx > 4) sx = 4;   /* volle Glyphenbreite über gw — keine abgeschnittene Rechtsspalte */
                 if (row & (1 << (4 - sx))) cv_set(c, cx0 + k, y + j, color);
             }
         }
@@ -531,11 +531,13 @@ static void stamp_feather(ArtCv c, int rx0, int ry0, double angDeg, int length,
     }
 }
 
-/* Fluegelpaar: 6 Federn, fachen nach hinten aussen (side 0=links,1=rechts). */
+/* Fluegelpaar: 6 Federn, fachen nach hinten aussen. side 0 = links, side 1 =
+ * RECHTES Fluegel = echte horizontale Spiegelung des linken (nicht nur anders
+ * rotiert — sonst ist die Federkruemmung falschrum). */
 static ArtCv gen_wing(int side) {
     ArtCv c = cv_new(512, 512);
     if (!c.px) return c;
-    double base = side ? 45.0 : 135.0;   /* unten-rechts bzw. unten-links: gespiegelt */
+    double base = 135.0;   /* unten-links; rechts entsteht per Spiegelung */
     int lens[6] = {150, 190, 215, 215, 190, 150};
     uint32_t ca = PX(240,240,252,255), cb = PX(214,206,238,255);
     for (int i = 0; i < 6; i++) {
@@ -543,6 +545,14 @@ static ArtCv gen_wing(int side) {
         stamp_feather(c, 256, 256, ang, lens[i], 20, 6, (i & 1) ? cb : ca);
     }
     circle_fill(c, 256, 256, 26, PX(228,224,246,255));
+    if (side) {            /* horizontale Spiegelung -> echtes Fluegelpaar */
+        for (int y = 0; y < c.h; y++)
+            for (int x = 0; x < c.w / 2; x++) {
+                uint32_t t = c.px[y * c.w + x];
+                c.px[y * c.w + x] = c.px[y * c.w + (c.w - 1 - x)];
+                c.px[y * c.w + (c.w - 1 - x)] = t;
+            }
+    }
     return c;
 }
 
