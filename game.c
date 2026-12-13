@@ -4,6 +4,7 @@
 #include "headless.h"
 #include "items.h"
 #include "ui.h"
+#include "art.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -1441,21 +1442,10 @@ void StartMap(int hero,int map) {
 }
 
 int LoadFont() {
+    /* Alle Glyphen prozedural (art.c), keine assets/ mehr */
     for (int i=0; i<256; i++) {
-        Font[i] = LoadImage("assets/font/255.png");
+        Font[i] = ArtGlyph(i);
     }
-    Font[0] = LoadImage("assets/font/0.png");
-    Font[47] = LoadImage("assets/font/47.png"); // /
-    Font[48] = LoadImage("assets/font/48.png"); // 0
-    Font[49] = LoadImage("assets/font/49.png"); // 1
-    Font[50] = LoadImage("assets/font/50.png"); // 2
-    Font[51] = LoadImage("assets/font/51.png"); // 3
-    Font[52] = LoadImage("assets/font/52.png"); // 4
-    Font[53] = LoadImage("assets/font/53.png"); // 5
-    Font[54] = LoadImage("assets/font/54.png"); // 6
-    Font[55] = LoadImage("assets/font/55.png"); // 7
-    Font[56] = LoadImage("assets/font/56.png"); // 8
-    Font[57] = LoadImage("assets/font/57.png"); // 9
     for (int i=0; i<256; i++) {
         if (Font[i] == 0) return 0;
     }
@@ -1534,71 +1524,71 @@ void GeneratePotionTextures() {
 }
 
 #define LOAD(var, path) \
-    do { if (((var) = LoadImage(path)) == 0) return 0; } while (0)
+    do { if (((var) = ArtGet(path)) == 0) return 0; } while (0)
 
 int LoadTextures() {
     
     // weapons
     
-    LOAD(Texture_Sword   ,"assets/sword.png");
-    LOAD(Texture_Staff   ,"assets/staff.png");
-    LOAD(Texture_Bow     ,"assets/bow.png");
-    LOAD(Texture_Arrow   ,"assets/arrow.png");
-    LOAD(Texture_ArcArrow,"assets/arc_arrow.png");
+    LOAD(Texture_Sword   ,"sword");
+    LOAD(Texture_Staff   ,"staff");
+    LOAD(Texture_Bow     ,"bow");
+    LOAD(Texture_Arrow   ,"arrow");
+    LOAD(Texture_ArcArrow,"arc_arrow");
     
     // heros
     
-    LOAD(Texture_head      ,"assets/head.png");
-    LOAD(Texture_leftHand  ,"assets/handL.png");
-    LOAD(Texture_rightHand ,"assets/handR.png");
-    LOAD(Texture_leftWing1 ,"assets/LeftWing1.png");
-    LOAD(Texture_rightWing1,"assets/RightWing1.png");
+    LOAD(Texture_head      ,"head");
+    LOAD(Texture_leftHand  ,"handL");
+    LOAD(Texture_rightHand ,"handR");
+    LOAD(Texture_leftWing1 ,"wingL");
+    LOAD(Texture_rightWing1,"wingR");
     
     // monsters
     
-    LOAD(Texture_monsterHuman,"assets/monsters/human.png");
+    LOAD(Texture_monsterHuman,"monster");
     
     // GUI
     
-    LOAD(VoidBG          ,"assets/canvas.png");
-    LOAD(CanvasBG        ,"assets/bg.png");
-    LOAD(HeroBG          ,"assets/bgHero.png");
-    LOAD(TargetIcon      ,"assets/target.png");
-    LOAD(AutopilotOnIcon ,"assets/autopilot_on.png");
-    LOAD(AutopilotOffIcon,"assets/autopilot_off.png");
-    LOAD(BarTexture      ,"assets/bar.png");
-    LOAD(LifeTexture     ,"assets/life.png");
-    LOAD(ManaTexture     ,"assets/mana.png");
-    LOAD(ManagedModeIcon ,"assets/tiled.png");
-    LOAD(FullscreenIcon  ,"assets/fullscreen.png");
-    LOAD(GameClearTex    ,"assets/won.png");
-    LOAD(GameLostTex     ,"assets/lost.png");
+    LOAD(VoidBG          ,"canvas");
+    LOAD(CanvasBG        ,"bg");
+    LOAD(HeroBG          ,"bgHero");
+    LOAD(TargetIcon      ,"target");
+    LOAD(AutopilotOnIcon ,"autopilot_on");
+    LOAD(AutopilotOffIcon,"autopilot_off");
+    LOAD(BarTexture      ,"bar");
+    LOAD(LifeTexture     ,"life");
+    LOAD(ManaTexture     ,"mana");
+    LOAD(ManagedModeIcon ,"tiled");
+    LOAD(FullscreenIcon  ,"fullscreen");
+    LOAD(GameClearTex    ,"won");
+    LOAD(GameLostTex     ,"lost");
     
     // Skills
     
-    LOAD(Texture_Skill_Q      ,"assets/skill_Q.png");
-    LOAD(Texture_Skill_W      ,"assets/skill_W.png");
-    LOAD(Texture_Skill_E      ,"assets/skill_E.png");
-    LOAD(Texture_Skill_R      ,"assets/skill_R.png");
-    LOAD(Texture_Skill_5      ,"assets/skill_5.png");
-    LOAD(Texture_Skill_BG     ,"assets/skill_BG.png");
-    LOAD(Texture_Skill_Active ,"assets/skill_active.png");
-    LOAD(Texture_Skill_Spray  ,"assets/skill_spray.png");
-    LOAD(Texture_Skill_Circle ,"assets/skill_circle.png");
-    LOAD(Texture_Skill_Shotgun,"assets/skill_shotgun.png");
-    LOAD(Texture_Skill_None   ,"assets/skill_None.png");
+    LOAD(Texture_Skill_Q      ,"skill_Q");
+    LOAD(Texture_Skill_W      ,"skill_W");
+    LOAD(Texture_Skill_E      ,"skill_E");
+    LOAD(Texture_Skill_R      ,"skill_R");
+    LOAD(Texture_Skill_5      ,"skill_5");
+    LOAD(Texture_Skill_BG     ,"skill_BG");
+    LOAD(Texture_Skill_Active ,"skill_active");
+    LOAD(Texture_Skill_Spray  ,"skill_spray");
+    LOAD(Texture_Skill_Circle ,"skill_circle");
+    LOAD(Texture_Skill_Shotgun,"skill_shotgun");
+    LOAD(Texture_Skill_None   ,"skill_None");
     
     // Potions
     
-    LOAD(Texture_Potion_1         ,"assets/potion_1.png");
-    LOAD(Texture_Potion_2         ,"assets/potion_2.png");
-    LOAD(Texture_Potion_3         ,"assets/potion_3.png");
-    LOAD(Texture_Potion_BG        ,"assets/potion_BG.png");
-    LOAD(Texture_Potion_None      ,"assets/potion_None.png");
-    LOAD(Texture_Potion_Empty     ,"assets/potion_empty.png");
-    LOAD(Texture_Potion_Green[100],"assets/potion_green.png");
-    LOAD(Texture_Potion_Red[100]  ,"assets/potion_red.png");
-    LOAD(Texture_Potion_Blue[100] ,"assets/potion_blue.png");
+    LOAD(Texture_Potion_1         ,"potion_1");
+    LOAD(Texture_Potion_2         ,"potion_2");
+    LOAD(Texture_Potion_3         ,"potion_3");
+    LOAD(Texture_Potion_BG        ,"potion_BG");
+    LOAD(Texture_Potion_None      ,"potion_None");
+    LOAD(Texture_Potion_Empty     ,"potion_empty");
+    LOAD(Texture_Potion_Green[100],"potion_green");
+    LOAD(Texture_Potion_Red[100]  ,"potion_red");
+    LOAD(Texture_Potion_Blue[100] ,"potion_blue");
     
     GeneratePotionTextures();
     
@@ -1902,7 +1892,7 @@ static void DrawHeroesView(void) {
         UI_Button(bx, by, 72, 72, "", 2, UIID_EQ0 + slot);
         if (item != 0) {
             const struct itemDef *def = ItemGet(item);
-            if (def) UI_Panel(bx + 8, by + 8, 56, 56, def->colorRGB);
+            if (def) DrawImageScaled(ArtItemIcon(def->id), bx + 8, by + 8, 56, 56);
         }
         if (heroValid)
             snprintf(label, sizeof(label), "%s: %s", EquipSlotName(slot),
@@ -1923,7 +1913,7 @@ static void DrawHeroesView(void) {
         UI_Button(bx, by, 76, 76, "", 2, UIID_INV0 + slot);
         if (item != 0) {
             const struct itemDef *def = ItemGet(item);
-            if (def) UI_Panel(bx + 8, by + 8, 60, 60, def->colorRGB);
+            if (def) DrawImageScaled(ArtItemIcon(def->id), bx + 8, by + 8, 60, 60);
         }
     }
     /* Hover-Info + Status + Helden-Stats */

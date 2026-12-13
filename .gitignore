@@ -13,3 +13,10 @@ tools/test_layouts
 tools/render_map
 tools/test_items
 tools/test_font
+
+# Art-Prozeduren/Test-Dumps
+art_dump/
+*.ppm
+stub*.log
+tools/test_art
+tools/test_font
