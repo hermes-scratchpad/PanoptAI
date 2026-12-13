@@ -25,3 +25,17 @@
   komplett originalem game.c+Makefile auf (B3-Test) => umgebungs-/binarylayoutsabhängige
   Anomalie der SW-Pipeline (Void-Farbe peach vs. R/B-getauscht je nach Build), unabhängig
   von art.c/ArtGet. Separat zu untersuchen.
+- UPDATE: headless-BMPs enthalten die Scene nur in der linken oberen 256×256-Ecke
+  (SW-Fenstersurface clamped); der Rest ist schwarzes Padding. Verifikation via
+  Crop+8x-UpScale (funktioniert, siehe shots_new/z_*.png). Nicht regressionsursächlich.
+
+## UI-Feedback-Runde (Commit 2e28494) — FERTIG
+- [x] Flügel gespiegelt: gen_wing side0 fächert unten-links, side1 unten-rechts
+- [x] Blick/Waffen nach oben (-y): rot90ccw auf head/sword/staff/bow (Original-Konvention)
+- [x] Helden-UI-Flaschen nutzen ArtItemIcon (Inventar-Qualität) statt flacher Modelle
+- [x] Skill-Buchstaben verkleinert (80×96-Box), Skill-Icons darunter sichtbar
+- [x] art_text: Seitenabstand cw/4 => Lücken bei SIEG!/NIEDERLAGE
+- [x] Raster-/Helden-Ansicht: Hintergrund FillRect(30,30,42) statt CanvasBG-Textur
+      (sdl_wrapper_sw rendert grosse opaque FromPixels-Texturen auf Render-Targets weiss)
+- [x] Verifikation: Vision-Crops (z_hero_f1, z_row, won_band, z_w1) + test_art/test_items/
+      test_layouts 0 Fehler; Commit 2e28494 gepusht (origin/main)
