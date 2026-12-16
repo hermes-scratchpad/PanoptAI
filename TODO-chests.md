@@ -15,10 +15,10 @@
 
 ## Aufgaben
 - [x] Recherche: heroClass/MonsterDies/GetKey/DrawHeroesView/items.c kartiert
-- [ ] items.h/items.c: IT_LOOT, CHEST_TIERS, Chest-API, PlayerInv-Stacks
-- [ ] art.c: gen_icon_crate + IT_LOOT-Case
-- [ ] game.c: heroClass.chests, ClearHero, MonsterDies-Drop, G-Key, UI, chestCap-Config
-- [ ] game.conf: chestCap
-- [ ] tools/test_items.c: Kisten-Tests (Stats, Cap, Stacks, Öffnen)
-- [ ] Build + Tests + Headless-Screens (Helden-Ansicht) verifizieren
-- [ ] Commit + Push
+- [x] items.h/items.c: IT_LOOT, CHEST_TIERS, Chest-API, PlayerInv-Stacks
+- [x] art.c: gen_icon_crate + IT_LOOT-Case
+- [x] game.c: heroClass.chests, ClearHero, MonsterDies-Drop, G-Key, UI, chestCap-Config
+- [x] game.conf: chestCap
+- [x] tools/test_items.c: Kisten-Tests (Stats, Cap, Stacks, Öffnen)
+- [x] Build + Tests + Headless-Screens (Helden-Ansicht) verifizieren
+- [x] Commit + Push

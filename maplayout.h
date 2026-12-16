@@ -11,6 +11,25 @@
 #define THEME_GARDEN  3
 #define THEME_RUIN    4
 
+/*
+ * Chapter-System: 10 Chapters x 10 Maps (Map-ID = chapter*10 + base, 0..99).
+ * Die 10 Basis-Topologien (Grid/Jiggle/Theme) werden pro Chapter nur
+ * abgewandelt: dunkler (darken 1.0 -> 0.25) und mehr/staerkere Monster
+ * (Minion-/ATK-/HP-Prozentwerte). chapterDarken wird beim Chunk-Generieren
+ * als Farb-Grading auf die Pixel angewendet.
+ */
+#define MG_CHAPTERS 10
+#define MG_MAPS_PER_CHAPTER 10
+#define MG_TOTAL_MAPS (MG_CHAPTERS * MG_MAPS_PER_CHAPTER)
+
+typedef struct {
+    const char *name;
+    double darken;        /* 1.0 = voll hell, kleiner = dunkler/kuhler */
+    int minionPct;        /*Monster-Anzahl in % der Basis-Konfiguration */
+    int atkPct;           /*Angriff in % */
+    int hpPct;            /*Lebenspunkte in % */
+} MG_ChapterDef;
+
 /* Intern: Weg-Mittellinie (nur in maplayout.c verwendet) */
 typedef struct { int x1, y1, x2, y2; } MG_RoadSeg;
 
@@ -37,6 +56,8 @@ typedef struct MG_LayoutDef {
     int originX, originY;      /* Weltkoordinaten-Ursprung (1M-Raster) */
     uint64_t seed;
     int usesOverlay;
+    int chapter;               /* 0..9 (Map-ID = chapter*10 + Basis-Map) */
+    double darken;             /* Farb-Grading: 1.0 = Basis, <1 dunkler */
 
     int cols, rows;            /* Node-Gitter über der Map */
     double jitter;             /* Jiggle-Anteil der Zellkantenlänge (0..0.45) */
@@ -60,5 +81,14 @@ typedef struct MG_LayoutDef {
 int  MG_Layouts_Init(void);
 int  MG_Layouts_Count(void);
 const MG_LayoutDef *MG_LayoutDefGet(int map);
+
+/* Chapter-System: Map-ID = chapter*MG_MAPS_PER_CHAPTER + basisMap (0..99).
+ * Die 10 Basis-Topologien werden pro Chapter nur abgewandelt:
+ * dunkler (darken) und mehr/staerkere Monster (minionPct/atkPct/hpPct). */
+int MG_ChapterCount(void);
+const MG_ChapterDef *MG_ChapterGet(int chapter);
+int MG_MapChapter(int map);   /* map / MG_MAPS_PER_CHAPTER (0..9) */
+int MG_MapBaseMap(int map);   /* map % MG_MAPS_PER_CHAPTER (0..9) */
+const char *MG_MapFullName(int map);
 
 #endif

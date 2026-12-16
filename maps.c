@@ -9,9 +9,10 @@
  * ===================================================================== */
 
 #include "mapgen.h"
+#include "maplayout.h"
 
-#define MAX_MAPS 16
-#define MAX_MONSTERS 40
+#define MAX_MAPS MG_TOTAL_MAPS
+#define MAX_MONSTERS 160
 
 #define MONSTER_NULL 0
 #define MONSTER_HUMAN 1
@@ -84,7 +85,9 @@ void AddMonster(int map, int monster, int type, int x, int y, int tier, int boss
         mapdata[map].monsterAttackCycle[monster] = 0;
 }
 
-/* Monster-Zusammensetzung pro Map (Minions + ein Boss). Spawn-Semantik
+/* Monster-Zusammensetzung pro BASIS-Map (Minions + ein Boss). Chapter 0..9
+ * skaliert diese Werte über MG_ChapterDef (minionPct/atkPct/hpPct):
+ * spätere Chapters = mehr und stärkere Monster. Spawn-Semantik
  * der funktionalen Node-Graph-Layouts: spawn[0] = Held-Start (Pfad-Anfang),
  * spawn[1] = Boss (Pfad-Ziel), spawn[2..] = Monster-Spawn-Punkte random
  * auf dem Wegnetz; dazu ein deterministischer Jitter (+-150 px), der die
@@ -93,13 +96,36 @@ static const struct {
     int minions;
     int bossAtk, bossHP;
     int minionAtk, minionHP;
-} MAP_MONSTER_CONF[MAX_MAPS] = {
+} BASE_MONSTER_CONF[MG_MAPS_PER_CHAPTER] = {
     {  6,  10,  1000,  1,  100 },  /* 0 Village Vale      */
     { 36,  50,  1000, 10,  100 },  /* 1 City Blocks       */
     { 30,  50,  1000, 20,  100 },  /* 2 River Marches     */
     { 24, 100,  1000, 20,  100 },  /* 3 Hedge Labyrinth   */
     {  2, 100, 10000, 50, 2000 },  /* 4 Keep Lands        */
+    { 18,  40,  2000,  8,  150 },  /* 5 Moor Fens         */
+    { 28,  60,  1500, 12,  120 },  /* 6 Old Orchard       */
+    { 12,  30,  1200,  5,  110 },  /* 7 Steppe Camp       */
+    { 32,  80,  1800, 15,  160 },  /* 8 Ash Hollow        */
+    { 40,  55,  1200, 10,  110 },  /* 9 Canal Towns       */
 };
+
+/* Chapter-Skalierung: effektive Monster-Werte für Map 0..99 */
+static void MapMonsterConf(int map, int *minions, int *bossAtk, int *bossHP,
+                           int *minionAtk, int *minionHP)
+{
+    int base = MG_MapBaseMap(map);
+    const MG_ChapterDef *cd = MG_ChapterGet(MG_MapChapter(map));
+    if (base < 0 || base >= MG_MAPS_PER_CHAPTER) base = 0;
+    int mp = cd ? cd->minionPct : 100;
+    int ap = cd ? cd->atkPct    : 100;
+    int hp = cd ? cd->hpPct     : 100;
+    *minions   = BASE_MONSTER_CONF[base].minions   * mp / 100;
+    *bossAtk   = BASE_MONSTER_CONF[base].bossAtk   * ap / 100;
+    *bossHP    = BASE_MONSTER_CONF[base].bossHP    * hp / 100;
+    *minionAtk = BASE_MONSTER_CONF[base].minionAtk * ap / 100;
+    *minionHP  = BASE_MONSTER_CONF[base].minionHP  * hp / 100;
+    if (*minions < 0) *minions = 0;
+}
 
 static unsigned int hash3(unsigned int a, unsigned int b, unsigned int c)
 {
@@ -125,15 +151,17 @@ void InitMapInfo(int hero,int map) {
     mapdata[map].startx = hx;
     mapdata[map].starty = hy;
 
-    const int total = MAP_MONSTER_CONF[map].minions + 1 > MAX_MONSTERS
-                        ? MAX_MONSTERS : MAP_MONSTER_CONF[map].minions + 1;
+    int minions, bossAtk, bossHP, minionAtk, minionHP;
+    MapMonsterConf(map, &minions, &bossAtk, &bossHP, &minionAtk, &minionHP);
+    const int total = minions + 1 > MAX_MONSTERS
+                        ? MAX_MONSTERS : minions + 1;
     /* Boss am Pfad-Ziel (spawn 1 = Ziel-Node des Node-Graphen) */
     int bossIdx = ns > 1 ? 1 : 0;
     {
         int bx = 0, by = 0;
         MG_MapSpawnPos(map, bossIdx, &bx, &by);
         AddMonster(map, 0, MONSTER_HUMAN, bx, by, 0, 1, 1,
-                   MAP_MONSTER_CONF[map].bossAtk, MAP_MONSTER_CONF[map].bossHP);
+                   bossAtk, bossHP);
     }
     for (int m = 1; m < total; m++) {
         /* Monster random auf dem Wegnetz: Spawn-Punkte ab Index 2, zyklisch */
@@ -144,7 +172,7 @@ void InitMapInfo(int hero,int map) {
         int jx = (int)(h % 301u) - 150;     /* +-150 px Jitter */
         int jy = (int)((h / 301u) % 301u) - 150;
         AddMonster(map, m, MONSTER_HUMAN, x + jx, y + jy, 0, 0, 1,
-                   MAP_MONSTER_CONF[map].minionAtk, MAP_MONSTER_CONF[map].minionHP);
+                   minionAtk, minionHP);
     }
 }
 

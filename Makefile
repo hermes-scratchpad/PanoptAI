@@ -24,12 +24,15 @@ tools/test_items: tools/test_items.c items.c items.h
 tools/test_art: tools/test_art.c art.c items.c items.h art.h
 	$(CC) $(CFLAGS) -I. -o $@ tools/test_art.c art.c items.c -lm
 
-tools: tools/test_layouts tools/render_map tools/test_items tools/test_art
+tools/probe_chapters: tools/probe_chapters.c maps.c mapgen.c maplayout.c maplayout.h mapgen.h
+	$(CC) $(CFLAGS) -I. -o $@ tools/probe_chapters.c mapgen.c maplayout.c -lm
+
+tools: tools/test_layouts tools/render_map tools/test_items tools/test_art tools/probe_chapters
 
 %.o: %.c FORCE
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OBJS) $(TARGET) tools/test_layouts tools/render_map tools/test_items tools/test_art
+	rm -f $(OBJS) $(TARGET) tools/test_layouts tools/render_map tools/test_items tools/test_art tools/probe_chapters
 
 .PHONY: all clean tools FORCE

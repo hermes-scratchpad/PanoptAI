@@ -20,6 +20,7 @@
 #include "maplayout.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <math.h>
 
 #ifndef M_PI
@@ -194,7 +195,9 @@ static uint32_t cobbleColor(uint64_t seed, int wx, int wy, double mod)
     int r = 118 + (int)(j * 34.0), g = 112 + (int)(j * 28.0), b = 102 + (int)(j * 22.0);
     if (mortar) { r = 84; g = 80; b = 74; }
     r = (int)(r * mod); g = (int)(g * mod); b = (int)(b * mod);
-    if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
     return PK(r, g, b, 255);
 }
 
@@ -247,8 +250,10 @@ static void stampRoadDisc(Ctx *c, int ccx, int ccy, int r)
     int x1 = c->x0, y1 = c->y0;
     int x2 = c->x0 + c->cs, y2 = c->y0 + c->cs;
     int ax1 = ccx - r - 8, ax2 = ccx + r + 8, ay1 = ccy - r - 8, ay2 = ccy + r + 8;
-    if (ax1 < x1) ax1 = x1; if (ay1 < y1) ay1 = y1;
-    if (ax2 > x2) ax2 = x2; if (ay2 > y2) ay2 = y2;
+    if (ax1 < x1) ax1 = x1;
+    if (ay1 < y1) ay1 = y1;
+    if (ax2 > x2) ax2 = x2;
+    if (ay2 > y2) ay2 = y2;
     for (int wy = ay1; wy < ay2; wy++) {
         for (int wx = ax1; wx < ax2; wx++) {
             double d = hypot(wx + 0.5 - ccx, wy + 0.5 - ccy);
@@ -270,7 +275,8 @@ static void stampPond(Ctx *c, int ccx, int ccy, int r, uint64_t key)
     uint64_t seed = c->L->seed;
     int pad = r + 60;
     int x1 = ccx - pad, y1 = ccy - pad, x2 = ccx + pad, y2 = ccy + pad;
-    if (x1 < c->x0) x1 = c->x0; if (y1 < c->y0) y1 = c->y0;
+    if (x1 < c->x0) x1 = c->x0;
+    if (y1 < c->y0) y1 = c->y0;
     if (x2 > c->x0 + c->cs) x2 = c->x0 + c->cs;
     if (y2 > c->y0 + c->cs) y2 = c->y0 + c->cs;
     for (int wy = y1; wy < y2; wy++) {
@@ -385,7 +391,9 @@ static void stampBuilding(Ctx *c, int x, int y, int w, int h, uint64_t key)
             int edge = (de < 8 ? de : (de2 < 8 ? de2 : 99));
             if (edge < 8) { r -= (int)(26 * (1.0 - edge / 8.0)); g -= (int)(26 * (1.0 - edge / 8.0)); b -= (int)(26 * (1.0 - edge / 8.0)); }
             r = (int)(r * grain); g = (int)(g * grain); b = (int)(b * grain);
-            if (r < 0) r = 0; if (g < 0) g = 0; if (b < 0) b = 0;
+            if (r < 0) r = 0;
+            if (g < 0) g = 0;
+            if (b < 0) b = 0;
             put(c, lx, ly, PK(r, g, b, 255));
             setcol(c, lx, ly, 1);
         }
@@ -414,7 +422,8 @@ static void stampTree(Ctx *c, int ccx, int ccy, int r, uint64_t key)
     int autumn = (hash2(seed, (int)key & 2047, (int)(key >> 11), 17) % 100) < 10;
     int pad = r + 16;
     int x1 = ccx - pad, y1 = ccy - pad, x2 = ccx + pad, y2 = ccy + pad;
-    if (x1 < c->x0) x1 = c->x0; if (y1 < c->y0) y1 = c->y0;
+    if (x1 < c->x0) x1 = c->x0;
+    if (y1 < c->y0) y1 = c->y0;
     if (x2 > c->x0 + c->cs) x2 = c->x0 + c->cs;
     if (y2 > c->y0 + c->cs) y2 = c->y0 + c->cs;
     for (int wy = y1; wy < y2; wy++) {
@@ -462,8 +471,10 @@ static void stampFenceLine(Ctx *c, int x1, int y1, int x2, int y2)
     int horiz = (y1 == y2);
     int lx1 = x1 < x2 ? x1 : x2, lx2 = x1 > x2 ? x1 : x2;
     int ly1 = y1 < y2 ? y1 : y2, ly2 = y1 > y2 ? y1 : y2;
-    if (lx1 < c->x0) lx1 = c->x0; if (lx2 > c->x0 + c->cs) lx2 = c->x0 + c->cs;
-    if (ly1 < c->y0) ly1 = c->y0; if (ly2 > c->y0 + c->cs) ly2 = c->y0 + c->cs;
+    if (lx1 < c->x0) lx1 = c->x0;
+    if (lx2 > c->x0 + c->cs) lx2 = c->x0 + c->cs;
+    if (ly1 < c->y0) ly1 = c->y0;
+    if (ly2 > c->y0 + c->cs) ly2 = c->y0 + c->cs;
     for (int wy = ly1; wy < ly2; wy++) {
         for (int wx = lx1; wx < lx2; wx++) {
             int lx = LX(c, wx), ly = LY(c, wy);
@@ -689,7 +700,7 @@ static void stampArch(Ctx *c, int x, int y, int horiz, uint64_t key)
  * Registry (vorläufig; wird unten vollständig befüllt)
  * ===================================================================== */
 
-static MG_LayoutDef g_layouts[5];
+static MG_LayoutDef g_layouts[MG_TOTAL_MAPS];
 static int g_nLayouts = 0;
 
 int MG_Layouts_Count(void) { return g_nLayouts; }
@@ -1137,9 +1148,32 @@ static void genFunctional(const MG_LayoutDef *L, int cx, int cy, int cs,
 
     /* Torbögen (Overlay) */
     if (ov) stampNodeArches(&c);
+
+    /* Chapter-Darkening: RGB skalieren (Collision bleibt unberührt).
+     * Deterministisch pro Chunk => nahtlos über Chunk-Grenzen. */
+    double dk = L->darken;
+    if (dk > 0.0 && dk < 1.0) {
+        size_t n = (size_t)cs * cs;
+        for (size_t i = 0; i < n; i++) {
+            uint32_t p = px[i];
+            int r = (int)(((p >> 24) & 255) * dk);
+            int g = (int)(((p >> 16) & 255) * dk);
+            int b = (int)(((p >> 8) & 255) * dk);
+            px[i] = PK(r, g, b, (int)(p & 255));
+        }
+        if (ov) {
+            for (size_t i = 0; i < n; i++) {
+                uint32_t p = ov[i];
+                int r = (int)(((p >> 24) & 255) * dk);
+                int g = (int)(((p >> 16) & 255) * dk);
+                int b = (int)(((p >> 8) & 255) * dk);
+                ov[i] = PK(r, g, b, (int)(p & 255));
+            }
+        }
+    }
 }
 
-/* --- Layout-Registry: 5 funktionale Parameter-Sätze ----------------------- */
+/* --- Layout-Registry: 10 Basis-Topologien × 10 Chapter ------------------- */
 typedef struct {
     const char *name;
     int worldW, worldH;
@@ -1155,15 +1189,64 @@ static const MG_LayoutSpec LAYOUT_SPECS[] = {
     { "River Marches",   8192, 16384, 4, 8, 0.30, 0.10, THEME_FARM,    0x524956455203ULL },
     { "Hedge Labyrinth", 8192,  8192, 8, 8, 0.20, 0.45, THEME_GARDEN,  0x4845444704ULL },
     { "Keep Lands",      8192,  8192, 3, 3, 0.12, 0.05, THEME_RUIN,    0x4B45455005ULL },
+    { "Moor Fens",       8192, 16384, 5, 7, 0.34, 0.16, THEME_FARM,    0x4D4F4F524606ULL },
+    { "Old Orchard",     8192,  8192, 6, 4, 0.24, 0.22, THEME_GARDEN,  0x4F52434807ULL },
+    { "Steppe Camp",     8192,  8192, 4, 6, 0.32, 0.12, THEME_VILLAGE, 0x5354504508ULL },
+    { "Ash Hollow",      8192,  8192, 7, 7, 0.18, 0.40, THEME_RUIN,    0x41534809ULL },
+    { "Canal Towns",    16384,  8192, 8, 4, 0.14, 0.26, THEME_CITY,    0x43414E4C0AULL },
 };
+
+/* 10 Chapters: immer düsterer (darken) und mehr/stärkere Monster (Pct-Werte).
+ * Die 10 Basis-Topologien bleiben pro Chapter identisch (geteilte Arrays). */
+static const MG_ChapterDef CHAPTERS[MG_CHAPTERS] = {
+    { "Morgentau",       1.00, 100, 100, 100 },
+    { "Heller Mittag",   0.88, 115, 108, 110 },
+    { "Nachmittagsglut", 0.76, 130, 118, 122 },
+    { "Abendrot",        0.64, 150, 130, 135 },
+    { "Daemmerung",      0.54, 170, 145, 150 },
+    { "Blaue Stunde",    0.46, 195, 160, 168 },
+    { "Mondenaufgang",   0.40, 220, 178, 185 },
+    { "Nachtschatten",   0.34, 250, 195, 205 },
+    { "Mondfinsternis",  0.30, 280, 215, 225 },
+    { "Schwarze Sonne",  0.26, 320, 240, 250 },
+};
+
+int MG_ChapterCount(void) { return MG_CHAPTERS; }
+
+const MG_ChapterDef *MG_ChapterGet(int chapter)
+{
+    if (chapter < 0 || chapter >= MG_CHAPTERS) return NULL;
+    return &CHAPTERS[chapter];
+}
+
+int MG_MapChapter(int map) { return map / MG_MAPS_PER_CHAPTER; }
+int MG_MapBaseMap(int map) { return map % MG_MAPS_PER_CHAPTER; }
+
+static char g_fullNameBuf[160];
+const char *MG_MapFullName(int map)
+{
+    if (map < 0 || map >= MG_TOTAL_MAPS) return "";
+    const MG_ChapterDef *cd = MG_ChapterGet(MG_MapChapter(map));
+    const MG_LayoutDef *L = MG_LayoutDefGet(map);
+    snprintf(g_fullNameBuf, sizeof(g_fullNameBuf), "%s - %s",
+             cd ? cd->name : "?", L ? L->name : "?");
+    return g_fullNameBuf;
+}
+
+/* Basis-Topologien (Node-Arrays etc.) werden einmal gebaut und von den
+ * 10 Chapter-Varianten geteelt (Pointer-Copy, nie free -> Prozesslebensdauer). */
+static MG_LayoutDef g_baseTopo[MG_MAPS_PER_CHAPTER];
+static int g_nBaseTopo = 0;
 
 int MG_Layouts_Init(void)
 {
     g_nLayouts = 0;
     int nSpecs = (int)(sizeof(LAYOUT_SPECS) / sizeof(LAYOUT_SPECS[0]));
-    for (int m = 0; m < nSpecs && g_nLayouts < 5; m++) {
-        const MG_LayoutSpec *sp = &LAYOUT_SPECS[m];
-        MG_LayoutDef *L = &g_layouts[g_nLayouts];
+    if (nSpecs > MG_MAPS_PER_CHAPTER) nSpecs = MG_MAPS_PER_CHAPTER;
+    /* 1) Basis-Topologien bauen */
+    for (int b = 0; b < nSpecs; b++) {
+        const MG_LayoutSpec *sp = &LAYOUT_SPECS[b];
+        MG_LayoutDef *L = &g_baseTopo[g_nBaseTopo];
         int nNodes = sp->cols * sp->rows;
         int *nx, *ny, *ea, *eb; int ne;
         buildNodePositions(sp->seed, sp->cols, sp->rows,
@@ -1179,21 +1262,36 @@ int MG_Layouts_Init(void)
         free(minionSp);
         int nRoute = 0;
         int *route = buildRoute(ea, eb, ne, nx, ny, nNodes, start, goal, &nRoute);
-        *L = (MG_LayoutDef){
-            .name = sp->name,
-            .worldW = sp->worldW, .worldH = sp->worldH,
-            .originX = (m % 4) * 1000000, .originY = (m / 4) * 1000000,
-            .seed = sp->seed, .usesOverlay = 1,
-            .cols = sp->cols, .rows = sp->rows,
-            .jitter = sp->jitter, .extraProb = sp->extraProb, .theme = sp->theme,
-            .nodeX = nx, .nodeY = ny, .edgeA = ea, .edgeB = eb,
-            .nNodes = nNodes, .nEdges = ne,
-            .startNode = start, .goalNode = goal,
-            .spawns = spawns, .nSpawns = 2 + nMinionSpawns,
-            .route = route, .nRoute = nRoute,
-            .generate = genFunctional,
-        };
-        g_nLayouts++;
+        memset(L, 0, sizeof(*L));
+        L->name = sp->name;
+        L->worldW = sp->worldW; L->worldH = sp->worldH;
+        L->seed = sp->seed; L->usesOverlay = 1;
+        L->cols = sp->cols; L->rows = sp->rows;
+        L->jitter = sp->jitter; L->extraProb = sp->extraProb; L->theme = sp->theme;
+        L->nodeX = nx; L->nodeY = ny; L->edgeA = ea; L->edgeB = eb;
+        L->nNodes = nNodes; L->nEdges = ne;
+        L->startNode = start; L->goalNode = goal;
+        L->spawns = spawns; L->nSpawns = 2 + nMinionSpawns;
+        L->route = route; L->nRoute = nRoute;
+        L->generate = genFunctional;
+        L->darken = 1.0;
+        g_nBaseTopo++;
+    }
+    /* 2) 100 Map-Instanzen: Map-ID = chapter*10 + basis.
+     * Origin auf 1M-Raster: Basis -> X-Spalte, Chapter -> Y-Zeile
+     * (keine Überlappung, max. Koordinate 9M+16384 << INT_MAX). */
+    for (int c = 0; c < MG_CHAPTERS; c++) {
+        const MG_ChapterDef *cd = &CHAPTERS[c];
+        for (int b = 0; b < g_nBaseTopo; b++) {
+            int map = c * MG_MAPS_PER_CHAPTER + b;
+            MG_LayoutDef *L = &g_layouts[map];
+            *L = g_baseTopo[b];          /* Topologie-Arrays teilen */
+            L->originX = b * 1000000;
+            L->originY = c * 1000000;
+            L->chapter = c;
+            L->darken = cd->darken;
+            g_nLayouts = map + 1;
+        }
     }
     return g_nLayouts;
 }
