@@ -23,6 +23,9 @@ static int  headlessStartView     = -1;  /* PANOPTAI_VIEW: Start-Ansicht */
 static long headlessDebugChests   = 0;   /* PANOPTAI_DEBUGCHESTS: Kisten für UI-Check */
 static char headlessDebugKey      = 0;   /* PANOPTAI_DEBUGKEY…: Taste injizieren */
 static long headlessDebugKeyAt    = -1;  /* PANOPTAI_DEBUGKEYAT: Frame (Default 10) */
+static FILE *headlessCollisionLog = NULL;/* PANOPTAI_DEBUGCOLLISION: Datei */
+
+FILE *Headless_CollisionLog(void) { return headlessCollisionLog; }
 
 int Headless_StartView(void) { return headlessStartView; }
 long Headless_DebugChests(void) { return headlessDebugChests; }
@@ -46,6 +49,14 @@ void Headless_Init(void)
     headlessDebugChests = 0;
     headlessDebugKey    = 0;
     headlessDebugKeyAt  = -1;
+    if (headlessCollisionLog) { fclose(headlessCollisionLog); }
+    headlessCollisionLog = NULL;
+
+    e = getenv("PANOPTAI_DEBUGCOLLISION");
+    if (e && *e) {
+        headlessCollisionLog = fopen(e, "w");
+        if (headlessCollisionLog) setvbuf(headlessCollisionLog, NULL, _IOLBF, 65536);
+    }
 
     e = getenv("PANOPTAI_DEBUGKEY");
     if (e && *e) headlessDebugKey = e[0];

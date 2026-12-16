@@ -51,6 +51,7 @@ void MG_MapRoutePos(int map, int idx, int *x, int *y);
 /* Liefert 1 = unpassierbar, 0 = passierbar.
  * Ausserhalb aller Karten: 1. Chunks, die noch nicht fertig generiert sind,
  * gelten als unpassierbar (Dummy-Semantik). */
+int MG_ChunkStateAt(int map, int worldX, int worldY); /* 0..3, -1 = keine Map */
 int MG_Collision(int map, int worldX, int worldY);
 
 /* Box-Abfrage (worldX/Y Mittelpunkt, r = Radius). Efficienter als

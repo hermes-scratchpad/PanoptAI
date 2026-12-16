@@ -24,8 +24,8 @@ struct map {
     int angle;
     int monsterExist[MAX_MONSTERS];
     int monsterType[MAX_MONSTERS];
-    int monsterX[MAX_MONSTERS];
-    int monsterY[MAX_MONSTERS];
+    double monsterX[MAX_MONSTERS];   /* DOUBLE s. heroClass.x (Truncation-Freeze) */
+    double monsterY[MAX_MONSTERS];
     int monsterAngle[MAX_MONSTERS];
     int monsterAttack[MAX_MONSTERS];
     int monsterHealth[MAX_MONSTERS];

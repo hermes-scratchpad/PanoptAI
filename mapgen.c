@@ -559,6 +559,18 @@ static int slotIndexOf(int map, int worldX, int worldY, int *outCX, int *outCY)
     return g_mapBase[map] + cy * g_chunksX[map] + cx;
 }
 
+int MG_ChunkStateAt(int map, int worldX, int worldY)
+{
+    if (!g_inited || map < 0 || map >= g_mapCount) return -1;
+    const MG_LayoutDef *L = MG_LayoutDefGet(map);
+    if (!L) return -1;
+    if (worldX < L->originX || worldY < L->originY ||
+        worldX >= L->originX + L->worldW || worldY >= L->originY + L->worldH)
+        return -1;   /* ausserhalb der Map */
+    int idx = slotIndexOf(map, worldX, worldY, NULL, NULL);
+    if (idx < 0) return -1;
+    return atomic_load_explicit(&g_slots[idx].state, memory_order_acquire);
+}
 int MG_Collision(int map, int worldX, int worldY)
 {
     if (!g_inited) return 1;
@@ -617,7 +629,13 @@ int MG_CollisionBox(int map, int x1, int y1, int x2, int y2)
             if (atomic_load_explicit(&s->state, memory_order_acquire) == MG_STATE_READY && s->collision) {
                 int ly = (y - oy) % cs;
                 const uint8_t *crow = s->collision + (size_t)ly * cs;
-                for (int x = a; x <= b; x++) total += crow[x];
+                /* FIX "Helden hängen" (visual!=collision): a..b sind MAP-LOKALE
+                 * x-Koordinaten; crow ist chunk-lokal (cs Einträge). Vorher wurde
+                 * crow[x] mit map-lokalem x indiziert -> Out-of-Bounds-Lesung in
+                 * fremde Zeilen/Chunks -> willkürliches "unpassierbar" auf
+                 * gerenderten Wegen. Jetzt chunk-lokal indexieren. */
+                int ax = a - xlo, bx = b - xlo;
+                for (int x = ax; x <= bx; x++) total += crow[x];
             } else {
                 total += (b - a + 1);   /* Chunk fehlt -> unpassierbar */
             }

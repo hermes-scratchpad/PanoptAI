@@ -50,6 +50,38 @@ int renderHeight;
 double scale;
 int engineStep;
 
+double ToPointDistance(double x1,double y1, double x2, double y2);
+
+/* --- Collision-Debug (PANOPTAI_DEBUGCOLLISION=<datei>): logged JEDE
+ * blockierte AI-Bewegung (Held + Monster). CSV:
+ * frame,art,id,map,x,y,zielX,zielY,versuchX,versuchY,
+ * colDiag,colY,colX,stateVersuch,stateAktuell,distNode,
+ * boxEcke00,boxEcke10,boxEcke01,boxEcke11 (Chunk-States der 4 Box-Ecken) --- */
+static void CollDbg(const char *art, int id, int map,
+                    double x, double y, double tx, double ty,
+                    double nx, double ny, int cD, int cY, int cX,
+                    int stVersuch, int stAktuell)
+{
+    FILE *f = Headless_CollisionLog();
+    if (!f) return;
+    int nd = -1;
+    int n = MG_MapNearestNode(map, (int)(nx + 0.5), (int)(ny + 0.5));
+    if (n >= 0) {
+        int wx = 0, wy = 0;
+        MG_MapNodeWorldPos(map, n, &wx, &wy);
+        nd = (int)(ToPointDistance(nx, ny, (double)wx, (double)wy) + 0.5);
+    }
+    /* Chunk-States der 4 Ecken der 65x65-Box um die Versuchs-Position:
+     * deckt ab, ob ein NICHT-READY-Nachbarchunk den Freeze verursacht. */
+    int e00 = MG_ChunkStateAt(map, (int)(nx - 32), (int)(ny - 32));
+    int e10 = MG_ChunkStateAt(map, (int)(nx + 32), (int)(ny - 32));
+    int e01 = MG_ChunkStateAt(map, (int)(nx - 32), (int)(ny + 32));
+    int e11 = MG_ChunkStateAt(map, (int)(nx + 32), (int)(ny + 32));
+    fprintf(f, "%d,%s,%d,%d,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+            engineStep, art, id, map, x, y, tx, ty, nx, ny,
+            cD, cY, cX, stVersuch, stAktuell, nd, e00, e10, e01, e11);
+}
+
 struct projectileClass {
     int valid;
     int map;
@@ -72,10 +104,13 @@ struct heroClass {
     int isHero;
     int class;
     int map;
-    int x;
+    double x;                    /* DOUBLE: int-Positionen truncierten
+                                     subpixel-Bewegung (sin(angle)*speed<1)
+                                     JEDEN Frame auf 0 -> Held friert ein
+                                     ("unsichtbare Hindernisse"). */
     //double xf;
     int xTarget;
-    int y;
+    double y;
     //double yf;
     int yTarget;
     int angle;
@@ -104,6 +139,8 @@ struct heroClass {
     int GameLost;
     int GameCooldown;
     int autoNextMap;                 /* Option (Helden-Ansicht): Sieg -> nächste Map */
+    int stuckFrames;                 /* FIX "Helden hängen": Frames ohne Positions-
+                                      * änderung (wandernd) -> Rescue ab 90. */
     /* Graph-Pfad-Cache (FIX "Helden hängen auf Wegen"): Der Held folgt
      * dem Node-Graphen (Strassennetz) statt Geraden durch Gras. */
     int pathToNode;                  /* Ziel-Node des gecachten Pfads (-1: keiner) */
@@ -505,12 +542,27 @@ void MonsterDeamon(int map, int monster) {
                 if (speed > MonsterSpeed(mapdata[map].monsterType[monster])) speed = MonsterSpeed(mapdata[map].monsterType[monster]);
                 nextX += sin(mapdata[map].monsterAngle[monster] / (180.0 / M_PIMALDAUMEN)) * speed;
                 nextY -= cos(mapdata[map].monsterAngle[monster] / (180.0 / M_PIMALDAUMEN)) * speed;
-                if (getMapCollisionBoxCenter(map,nextX,nextY,0) == 0) {
+                /* Collision-Debug: wie bei HeroDeamon (Radius 0 = Einzelpixel). */
+                int mD = getMapCollisionBoxCenter(map,nextX,nextY,0);
+                int mY = 0, mX = 0;
+                if (mD != 0) {
+                    mY = getMapCollisionBoxCenter(map,mapdata[map].monsterX[monster],nextY,0);
+                    if (mY != 0) mX = getMapCollisionBoxCenter(map,nextX,mapdata[map].monsterY[monster],0);
+                }
+                if (Headless_CollisionLog() != NULL && (mD != 0 || mY != 0 || mX != 0)) {
+                    CollDbg("M", monster, map,
+                            mapdata[map].monsterX[monster], mapdata[map].monsterY[monster],
+                            heroes[hero].x, heroes[hero].y,
+                            nextX, nextY, mD, mY, mX,
+                            MG_ChunkStateAt(map, (int)(nextX + 0.5), (int)(nextY + 0.5)),
+                            MG_ChunkStateAt(map, (int)(mapdata[map].monsterX[monster] + 0.5), (int)(mapdata[map].monsterY[monster] + 0.5)));
+                }
+                if (mD == 0) {
                     mapdata[map].monsterX[monster] = nextX;
                     mapdata[map].monsterY[monster] = nextY;
-                } else if (getMapCollisionBoxCenter(map,mapdata[map].monsterX[monster],nextY,0) == 0) {
+                } else if (mY == 0) {
                     mapdata[map].monsterY[monster] = nextY;
-                } else if (getMapCollisionBoxCenter(map,nextX,mapdata[map].monsterY[monster],0) == 0) {
+                } else if (mX == 0) {
                     mapdata[map].monsterX[monster] = nextX;
                 }
             }
@@ -1051,6 +1103,7 @@ void HeroDeamon(int hero) {
                     /* FIX "Helden hängen auf Wegen": Ziel auf das Strassen-
                      * netz (Node-Graph) legen; der Held folgt Wegen (Node-zu-
                      * Node) statt gerade durch unpassierbares Gras zu laufen. */
+                    double preXDbg = heroes[hero].x, preYDbg = heroes[hero].y;
                     int goalX = heroes[hero].xTarget;
                     int goalY = heroes[hero].yTarget;
                     HeroGraphGoal(hero, &goalX, &goalY);
@@ -1061,13 +1114,84 @@ void HeroDeamon(int hero) {
                     if (speed > heroes[hero].speed) speed = heroes[hero].speed;
                     nextX += sin(heroes[hero].angle / (180.0 / M_PIMALDAUMEN)) * speed;
                     nextY -= cos(heroes[hero].angle / (180.0 / M_PIMALDAUMEN)) * speed;
-                    if (getMapCollisionBoxCenter(heroes[hero].map,nextX,nextY,32) == 0) {
+                    /* Collision-Debug: jede blockierte Achse loggen (nur wenn
+                     * PANOPTAI_DEBUGCOLLISION gesetzt; Verhalten unverändert). */
+                    int cD = getMapCollisionBoxCenter(heroes[hero].map,nextX,nextY,32);
+                    int cY = 0, cX = 0;
+                    if (cD != 0) {
+                        cY = getMapCollisionBoxCenter(heroes[hero].map,heroes[hero].x,nextY,32);
+                        /* FIX: cX IMMER prüfen (nicht nur wenn cY!=0): bei
+                         * achsalignierter Bewegung (Ziel exakt gleiche Zeile/
+                         * Spalte, z.B. angle=90) ist der check der anderen
+                         * Achse trivial = eigene Position = immer passierbar;
+                         * der alte else-if-Zweig wählte dann den No-Op-Schritt
+                         * (y=nextY=y bzw. x=nextX=x) -> PERMANENTER FREEZE. */
+                        cX = getMapCollisionBoxCenter(heroes[hero].map,nextX,heroes[hero].y,32);
+                    }
+                    if (Headless_CollisionLog() != NULL && (cD != 0 || cY != 0 || cX != 0)) {
+                        CollDbg("H", hero, heroes[hero].map,
+                                heroes[hero].x, heroes[hero].y,
+                                heroes[hero].xTarget, heroes[hero].yTarget,
+                                nextX, nextY, cD, cY, cX,
+                                MG_ChunkStateAt(heroes[hero].map, (int)(nextX + 0.5), (int)(nextY + 0.5)),
+                                MG_ChunkStateAt(heroes[hero].map, (int)(heroes[hero].x + 0.5), (int)(heroes[hero].y + 0.5)));
+                    }
+                    if (cD == 0) {
                         heroes[hero].x = nextX;
                         heroes[hero].y = nextY;
-                    } else if (getMapCollisionBoxCenter(heroes[hero].map,heroes[hero].x,nextY,32) == 0) {
-                        heroes[hero].y = nextY;
-                    } else if (getMapCollisionBoxCenter(heroes[hero].map,nextX,heroes[hero].y,32) == 0) {
-                        heroes[hero].x = nextX;
+                    } else {
+                        /* FIX "Helden hängen": Achs-Slide nur ausführen, wenn er
+                         * die Position WIRKLICH ändert. Bei achsalignierter
+                         * Bewegung (Ziel exakt gleiche Zeile/Spalte) ist der
+                         * Check der anderen Achse trivial passierbar (eigene
+                         * Position) — der alte else-if wählte dann den No-Op-
+                         * Schritt (y=nextY=y / x=nextX=x) => Freeze. */
+                        int okY = (cY == 0) && (nextY != heroes[hero].y);
+                        int okX = (cX == 0) && (nextX != heroes[hero].x);
+                        if (okY) {
+                            heroes[hero].y = nextY;
+                        } else if (okX) {
+                            heroes[hero].x = nextX;
+                        }
+                        /* else: wirklich blockiert -> stuckFrames zählt hoch */
+                    }
+                    if (Headless_CollisionLog() != NULL) {
+                        /* MOV-Zeile: Pre/Post-Position + Ziel + GameState (Diagnose). */
+                        FILE *mf = Headless_CollisionLog();
+                        fprintf(mf, "%d,MOV,%d,%d,%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+                                engineStep, hero, heroes[hero].map,
+                                preXDbg, preYDbg, heroes[hero].x, heroes[hero].y,
+                                goalX, goalY, speed, heroes[hero].angle,
+                                heroes[hero].health, heroes[hero].GameCleared,
+                                heroes[hero].GameLost, heroes[hero].GameCooldown,
+                                heroes[hero].waypoint, heroes[hero].autopilot,
+                                heroes[hero].autopilotEnabled, heroes[hero].walking);
+                    }
+                    /* FIX "Helden hängen" (Rescue): wandernder Held bewegt sich
+                     * seit 90 Frames nicht (eingeklemmt: Gras-Kante, Wand-Ecke,
+                     * Ziel quer durch unpassierbares Gras) -> auf den nächsten
+                     * Graph-Knoten snapen. Knoten liegen auf Wegen => passierbar;
+                     * danach folgt der Held wieder dem Strassennetz. */
+                    if (heroes[hero].x == preXDbg && heroes[hero].y == preYDbg) {
+                        heroes[hero].stuckFrames++;
+                    } else {
+                        heroes[hero].stuckFrames = 0;
+                    }
+                    if (heroes[hero].stuckFrames >= 90) {
+                        int rnode = MG_MapNearestNode(heroes[hero].map, heroes[hero].x, heroes[hero].y);
+                        heroes[hero].stuckFrames = 0;
+                        if (rnode >= 0) {
+                            int wx = 0, wy = 0;
+                            MG_MapNodeWorldPos(heroes[hero].map, rnode, &wx, &wy);
+                            heroes[hero].x = (double)wx;
+                            heroes[hero].y = (double)wy;
+                            heroes[hero].pathToNode = -1;  /* Pfad neu bauen */
+                            FILE *rf = Headless_CollisionLog();
+                            if (rf != NULL)
+                                fprintf(rf, "%d,RESCUE,%d,%d,%.4f,%.4f,node=%d,wx=%d,wy=%d\n",
+                                        engineStep, hero, heroes[hero].map,
+                                        preXDbg, preYDbg, rnode, wx, wy);
+                        }
                     }
                 }
                 
@@ -2201,6 +2325,16 @@ void GameMain(void) {
     while (!ShouldQuit() && !Headless_ShouldStop()) {
         
         for (int i=0; i<MAX_HEROES; i++) HeroDeamon(i);
+        /* JEDE Held-Map warm halten: Helden, die in keinem Panel stehen
+         * (z.B. EBO im Raster-View, ActiveHeroSlots=0..3), hätten sonst
+         * nie Chunks um sich herum generiert — ihre Map bleibt EMPTY und
+         * jeder Bewegungsversuch trifft "unsichtbare Wände" (Held friert
+         * ein). MG_RequestView braucht kein Drawing: needed=1 + Request-Queue
+         * treibt pregen/workers unabhängig von der Ansicht. */
+        for (int i=0; i<MAX_HEROES; i++) {
+            if (!heroes[i].isHero) continue;
+            MG_RequestView(heroes[i].map, (int)heroes[i].x, (int)heroes[i].y, MapRenderDistance);
+        }
         for (int i=0; i<MAX_MAPS; i++) MapDeamon(i);
         for (int i=0; i<MAX_PROJECTILES; i++) ProjectileDeamon(i);
         for (int i=0; i<MAX_HEROES; i++) HeroGameDeamon(i);
