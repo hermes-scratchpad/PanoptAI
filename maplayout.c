@@ -1222,6 +1222,86 @@ const MG_ChapterDef *MG_ChapterGet(int chapter)
 int MG_MapChapter(int map) { return map / MG_MAPS_PER_CHAPTER; }
 int MG_MapBaseMap(int map) { return map % MG_MAPS_PER_CHAPTER; }
 
+/* ---- Node-Graph-Helfer fuer Figuren-Bewegung ----
+ * FIX "Helden haengen auf Wegen": Figuren folgen dem Strassennetz
+ * (Node-zu-Node) statt Geraden durch unpassierbares Gras zu laufen.
+ * Single-Threaded-Nutzung (Spiel-Mainloop / Tools); BFS-Puffer statisch. */
+
+int MG_MapNearestNode(int map, int worldX, int worldY)
+{
+    if (map < 0 || map >= MG_TOTAL_MAPS) return -1;
+    const MG_LayoutDef *L = MG_LayoutDefGet(map);
+    if (!L || L->nNodes <= 0) return -1;
+    int lx = worldX - L->originX;
+    int ly = worldY - L->originY;
+    int best = 0;
+    long long bd = -1;
+    for (int i = 0; i < L->nNodes; i++) {
+        long long dx = (long long)L->nodeX[i] - lx;
+        long long dy = (long long)L->nodeY[i] - ly;
+        long long d = dx * dx + dy * dy;
+        if (bd < 0 || d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+
+void MG_MapNodeWorldPos(int map, int node, int *worldX, int *worldY)
+{
+    if (worldX) *worldX = 0;
+    if (worldY) *worldY = 0;
+    if (map < 0 || map >= MG_TOTAL_MAPS) return;
+    const MG_LayoutDef *L = MG_LayoutDefGet(map);
+    if (!L || node < 0 || node >= L->nNodes) return;
+    if (worldX) *worldX = L->originX + L->nodeX[node];
+    if (worldY) *worldY = L->originY + L->nodeY[node];
+}
+
+static int g_npathSeen[128], g_npathPrev[128], g_npathQ[128];
+static int g_npathGen = 0;
+
+/* BFS ueber den Node-Graphen (edgeA/edgeB). Rueckgabe: Pfadlaenge,
+ * out[0]=from .. out[len-1]=to; 0 = kein Pfad / Puffer zu klein. */
+int MG_MapNodePath(int map, int from, int to, int *out, int maxOut)
+{
+    if (!out || maxOut <= 0) return 0;
+    if (map < 0 || map >= MG_TOTAL_MAPS) return 0;
+    const MG_LayoutDef *L = MG_LayoutDefGet(map);
+    if (!L) return 0;
+    int n = L->nNodes;
+    if (n <= 0 || n > 128) return 0;
+    if (from < 0 || from >= n || to < 0 || to >= n) return 0;
+    if (from == to) { out[0] = from; return 1; }
+    g_npathGen++;
+    int qh = 0, qt = 0;
+    g_npathSeen[from] = g_npathGen;
+    g_npathPrev[from] = -1;
+    g_npathQ[qt++] = from;
+    int found = 0;
+    while (qh < qt && !found) {
+        int cur = g_npathQ[qh++];
+        for (int e = 0; e < L->nEdges; e++) {
+            int nb = -1;
+            if (L->edgeA[e] == cur) nb = L->edgeB[e];
+            else if (L->edgeB[e] == cur) nb = L->edgeA[e];
+            else continue;
+            if (nb >= 0 && nb < n && g_npathSeen[nb] != g_npathGen) {
+                g_npathSeen[nb] = g_npathGen;
+                g_npathPrev[nb] = cur;
+                g_npathQ[qt++] = nb;
+                if (nb == to) { found = 1; break; }
+            }
+        }
+    }
+    if (!found) return 0;
+    int tmp[128];
+    int len = 0;
+    int cur = to;
+    while (cur != -1 && len < 128) { tmp[len++] = cur; cur = g_npathPrev[cur]; }
+    if (len > maxOut) return 0;   /* Aufrufer-Puffer zu klein */
+    for (int i = 0; i < len; i++) out[i] = tmp[len - 1 - i];
+    return len;
+}
+
 static char g_fullNameBuf[160];
 const char *MG_MapFullName(int map)
 {

@@ -1,6 +1,7 @@
 #include "game.h"
 #include "sdl_wrapper.h"
 #include "mapgen.h"
+#include "maplayout.h"
 #include "headless.h"
 #include "items.h"
 #include "ui.h"
@@ -14,6 +15,7 @@
 #define MAX_HEROES 16
 #define MAX_WAYPOINTS 128
 #define MAX_PROJECTILES 1024
+#define MAX_GRAPH_PATH 80   /* max. Nodes pro Map (hoechstes Grid 8x8=64) + Puffer */
 #define DEBUG 1
 #define BIGFLOAT 9999999999999999.9
 #define CONFIG_FILE "game.conf"
@@ -101,6 +103,14 @@ struct heroClass {
     int GameCleared;
     int GameLost;
     int GameCooldown;
+    int autoNextMap;                 /* Option (Helden-Ansicht): Sieg -> nächste Map */
+    /* Graph-Pfad-Cache (FIX "Helden hängen auf Wegen"): Der Held folgt
+     * dem Node-Graphen (Strassennetz) statt Geraden durch Gras. */
+    int pathToNode;                  /* Ziel-Node des gecachten Pfads (-1: keiner) */
+    int pathLen;
+    int pathIdx;
+    int pathFinal;                   /* 1 = End-Knoten erreicht -> exaktes Ziel */
+    int pathNodes[MAX_GRAPH_PATH];
 };
 
 struct heroClass heroes[MAX_HEROES];
@@ -156,6 +166,11 @@ void ClearHero(int hero) {
     heroes[hero].GameCleared = 0;
     heroes[hero].GameLost = 0;
     heroes[hero].GameCooldown = 300;
+    heroes[hero].autoNextMap = 0;
+    heroes[hero].pathToNode = -1;
+    heroes[hero].pathLen = 0;
+    heroes[hero].pathIdx = 0;
+    heroes[hero].pathFinal = 0;
     InitWaypointsHero(hero);
 }
 
@@ -350,6 +365,59 @@ int NearestWaypoint(int hero) {
 
 int HeroHasTarget(int hero, int range) {
     return ( CheckToPointDistance(heroes[hero].x,heroes[hero].y,heroes[hero].xTarget,heroes[hero].yTarget,range) == 0 );
+}
+
+/* FIX "Helden hängen auf Wegen": Ziel eines Helden auf das Strassennetz
+ * (Node-Graph) mappen. Vorher lief der Held GERADE auf (xTarget,yTarget)
+ * zu; bei Monsterverfolgung/Klicks quer über unpassierbares Gras blieb er
+ * dann an der Gras-Kante stehen (Deadlock Held/Monster). Jetzt folgt der
+ * Held dem Node-Graphen: BFS-Pfad vom eigenen Node zum Ziel-Node, dann
+ * Node-zu-Node (jede Kante ist ein 500px-Weg => immer passierbar). */
+static void HeroGraphGoal(int hero, int *goalX, int *goalY) {
+    *goalX = heroes[hero].xTarget;
+    *goalY = heroes[hero].yTarget;
+    int map = heroes[hero].map;
+    if (map < 0 || map >= MG_TOTAL_MAPS) return;
+    int targetNode = MG_MapNearestNode(map, heroes[hero].xTarget, heroes[hero].yTarget);
+    if (targetNode < 0) return;
+    if (targetNode != heroes[hero].pathToNode || heroes[hero].pathLen <= 0) {
+        /* Neues Ziel: Pfad vom aktuellen (nächsten) Node des Helden neu bauen */
+        int fromNode = MG_MapNearestNode(map, heroes[hero].x, heroes[hero].y);
+        if (fromNode < 0) fromNode = targetNode;
+        heroes[hero].pathToNode = targetNode;
+        heroes[hero].pathLen = MG_MapNodePath(map, fromNode, targetNode, heroes[hero].pathNodes, MAX_GRAPH_PATH);
+        heroes[hero].pathIdx = 0;
+        heroes[hero].pathFinal = 0;
+        if (heroes[hero].pathLen <= 0) {
+            heroes[hero].pathToNode = -1;  /* kein Graph-Pfad: Geraden-Fallback wie bisher */
+            return;
+        }
+    }
+    /* Ankunft am aktuellen Pfad-Knoten? Dann nächsten wählen (Schwelle wie
+     * CheckHeroAtWaypoint: speed*1.1, damit der Schritt ihn nie überschusst). */
+    double band = (double)heroes[hero].speed * 1.1 + 1.0;
+    while (heroes[hero].pathIdx < heroes[hero].pathLen - 1) {
+        int wx = 0, wy = 0;
+        MG_MapNodeWorldPos(map, heroes[hero].pathNodes[heroes[hero].pathIdx], &wx, &wy);
+        if (ToPointDistance(heroes[hero].x, heroes[hero].y, (double)wx, (double)wy) <= band)
+            heroes[hero].pathIdx++;
+        else
+            break;
+    }
+    if (heroes[hero].pathFinal == 0 && heroes[hero].pathIdx >= heroes[hero].pathLen - 1) {
+        /* End-Knoten erreicht? -> exaktes Ziel ansteuern (Monster sitzt auf einem
+         * Weg; die Annäherung vom Knoten aus läuft entlang dieser Weges-Spurene).
+         * GELATCHT: sonst würde der Held am Knoten zwischen Knoten/Ziel oszillieren. */
+        int wx = 0, wy = 0;
+        MG_MapNodeWorldPos(map, heroes[hero].pathNodes[heroes[hero].pathLen - 1], &wx, &wy);
+        if (ToPointDistance(heroes[hero].x, heroes[hero].y, (double)wx, (double)wy) <= band)
+            heroes[hero].pathFinal = 1;
+    }
+    if (heroes[hero].pathFinal != 0) return;   /* Ziel = exakte xTarget/yTarget (Defaults) */
+    int wx = 0, wy = 0;
+    MG_MapNodeWorldPos(map, heroes[hero].pathNodes[heroes[hero].pathIdx], &wx, &wy);
+    *goalX = wx;
+    *goalY = wy;
 }
 
 /* Kollisions-Abfragen laufen jetzt über den Chunk-Cache (mapgen.c).
@@ -980,10 +1048,16 @@ void HeroDeamon(int hero) {
                 }
                 
                 if (heroes[hero].walking!=0) {
-                    heroes[hero].angle = LookAt(heroes[hero].x,heroes[hero].y,heroes[hero].xTarget,heroes[hero].yTarget);
+                    /* FIX "Helden hängen auf Wegen": Ziel auf das Strassen-
+                     * netz (Node-Graph) legen; der Held folgt Wegen (Node-zu-
+                     * Node) statt gerade durch unpassierbares Gras zu laufen. */
+                    int goalX = heroes[hero].xTarget;
+                    int goalY = heroes[hero].yTarget;
+                    HeroGraphGoal(hero, &goalX, &goalY);
+                    heroes[hero].angle = LookAt(heroes[hero].x,heroes[hero].y,goalX,goalY);
                     double nextX = heroes[hero].x;
                     double nextY = heroes[hero].y;
-                    double speed = ToPointDistance(heroes[hero].x,heroes[hero].y,heroes[hero].xTarget,heroes[hero].yTarget);
+                    double speed = ToPointDistance(heroes[hero].x,heroes[hero].y,(double)goalX,(double)goalY);
                     if (speed > heroes[hero].speed) speed = heroes[hero].speed;
                     nextX += sin(heroes[hero].angle / (180.0 / M_PIMALDAUMEN)) * speed;
                     nextY -= cos(heroes[hero].angle / (180.0 / M_PIMALDAUMEN)) * speed;
@@ -1421,7 +1495,7 @@ void ClickCallback(int x, int y) {
             }
         }
     }
-    /* viewMode==2 (Helden-Ansicht): ausschließlich UI-Widgets, keine Welt-Klicks */
+    /* viewMode 2/3 (Helden-/Maps-Ansicht): ausschließlich UI-Widgets, keine Welt-Klicks */
 }
 
 void StartMap(int hero,int map) {
@@ -1448,6 +1522,10 @@ void StartMap(int hero,int map) {
     heroes[hero].GameCleared = 0;
     heroes[hero].GameLost = 0;
     heroes[hero].GameCooldown = 300;
+    heroes[hero].pathToNode = -1;   /* Graph-Pfad-Cache zurücksetzen (Map-Wechsel!) */
+    heroes[hero].pathLen = 0;
+    heroes[hero].pathIdx = 0;
+    heroes[hero].pathFinal = 0;
 }
 
 int LoadFont() {
@@ -1694,7 +1772,11 @@ void HeroGameDeamon(int hero) {
     if (heroes[hero].GameLost != 0) heroes[hero].GameCooldown--;
     if (heroes[hero].GameCooldown <= 0) {
         if (heroes[hero].GameCleared != 0) {
-            StartMap(hero,heroes[hero].map); // won ... just restart same map for now
+            /* Option "Sieg -> nächste Map" (Helden-Ansicht, pro Held):
+             * Map-ID + 1 läuft automatisch durch die Chapters (99 -> 0). */
+            int nextMap = heroes[hero].map;
+            if (heroes[hero].autoNextMap != 0) nextMap = (nextMap + 1) % MG_TOTAL_MAPS;
+            StartMap(hero, nextMap);
             return;
         }
         if (heroes[hero].GameLost != 0) {
@@ -1707,21 +1789,26 @@ void HeroGameDeamon(int hero) {
 /* =====================================================================
  * UI-Integration: View-Modi, Klick-Konsum, Helden-/Ausrüstungs-/
  * Inventar-Ansichten. IDs der UI-Widgets:
- *   1..3        View-Buttons (Vollbild/Raster/Helden)
+ *   1..4        View-Buttons (Vollbild/Raster/Helden/Maps)
  *   100+cell    Raster-Zellen-Button (Held pro Zellen)
  *   200+k       Anordnungs-Buttons (4 Presets)
  *   300+hero    Helden-Liste (bis MAX_HEROES=16 Zeilen)
  *   400+slot    Ausrüstungs-Slots (14)
  *   500+slot    Spieler-Inventar (32)
+ *   600+mapID   Map-Buttons der MAPS-Ansicht (10 Chapters x 10 Maps)
+ *   700         Option "Sieg -> nächste Map" (Helden-Ansicht)
  * ===================================================================== */
 #define UIID_VIEW_FULL    1
 #define UIID_VIEW_GRID    2
 #define UIID_VIEW_HEROES  3
+#define UIID_VIEW_MAPS    4
 #define UIID_CELL0       100
 #define UIID_ARR0        200
 #define UIID_HERO0       300
 #define UIID_EQ0         400
 #define UIID_INV0        500
+#define UIID_MAP0        600
+#define UIID_AUTONEXT    700
 
 static const int CellRects[4][4] = {
     {238,130,712,400}, {970,130,712,400}, {238,550,712,400}, {970,550,712,400}
@@ -1764,8 +1851,8 @@ static void ProcessUIClicks(void) {
     int id;
     while ((id = UI_PopClick()) >= 0) {
         consumed = 1;
-        if (id >= UIID_VIEW_FULL && id <= UIID_VIEW_HEROES) {
-            viewMode = (id == UIID_VIEW_FULL) ? 0 : ((id == UIID_VIEW_GRID) ? 1 : 2);
+        if (id >= UIID_VIEW_FULL && id <= UIID_VIEW_MAPS) {
+            viewMode = id - UIID_VIEW_FULL;
         } else if (id >= UIID_CELL0 && id < UIID_CELL0 + 4) {
             /* Held der Zelle weiterschalten (nur definierte Helden) */
             int cell = id - UIID_CELL0;
@@ -1820,6 +1907,25 @@ static void ProcessUIClicks(void) {
                     SetStatus("INVENTAR-SLOT LEER");
                 }
             }
+        } else if (id >= UIID_MAP0 && id < UIID_MAP0 + MG_TOTAL_MAPS) {
+            /* MAPS-Ansicht: gewählten Helden auf Map-ID schicken */
+            int mapID = id - UIID_MAP0;
+            int hero = SelectedHero;
+            if (hero >= 0 && hero < MAX_HEROES && heroes[hero].isHero) {
+                StartMap(hero, mapID);
+                SetStatus("%s -> MAP %02d: %s", heroes[hero].name, mapID, MG_MapFullName(mapID));
+            } else {
+                SetStatus("KEIN HELD GEWÄHLT");
+            }
+        } else if (id == UIID_AUTONEXT) {
+            /* Option (Helden-Ansicht): Sieg -> nächste Map (pro Held) */
+            int hero = SelectedHero;
+            if (hero >= 0 && hero < MAX_HEROES && heroes[hero].isHero) {
+                heroes[hero].autoNextMap = (heroes[hero].autoNextMap == 0) ? 1 : 0;
+                SetStatus("SIEG -> NÄCHSTE MAP: %s (%s)", heroes[hero].autoNextMap ? "AN" : "AUS", heroes[hero].name);
+            } else {
+                SetStatus("KEIN HELD GEWÄHLT");
+            }
         }
     }
     s_uiConsumed = consumed;
@@ -1827,13 +1933,13 @@ static void ProcessUIClicks(void) {
 
 /* ---- Obere Button-Reihe (Vollbild / Raster / Helden) ---- */
 static void DrawViewTopBar(void) {
-    const char *labels[3] = { "VOLLBILD", "RASTER", "HELDEN" };
-    for (int i = 0; i < 3; i++) {
+    const char *labels[4] = { "VOLLBILD", "RASTER", "HELDEN", "MAPS" };
+    for (int i = 0; i < 4; i++) {
         int x = 530 + i * 300;
         UI_Button(x, 15, 260, 60, labels[i], 3, UIID_VIEW_FULL + i);
     }
     /* aktiven View-Button hervorheben */
-    if (viewMode >= 0 && viewMode < 3) {
+    if (viewMode >= 0 && viewMode < 4) {
         int x = 530 + viewMode * 300;
         UI_Frame(x - 3, 12, 266, 66, 3, UI_ACCENT_EXT);
     }
@@ -1915,6 +2021,16 @@ static void DrawHeroesView(void) {
         UI_Text(bx + 84, by + 26, 2, item != 0 ? UI_TEXT : UI_TEXT_DIM, label);
     }
 
+    /* Option (pro Held): Sieg -> nächste Map (Chapter-Progression) */
+    {
+        char lab[64];
+        if (heroValid)
+            snprintf(lab, sizeof(lab), "SIEG -> NÄCHSTE MAP: %s", heroes[hero].autoNextMap ? "AN" : "AUS");
+        else
+            snprintf(lab, sizeof(lab), "SIEG -> NÄCHSTE MAP: -");
+        UI_Button(460, 980, 700, 52, lab, 2, UIID_AUTONEXT);
+    }
+
     /* Rechts: Spieler-Inventar (8x4) + Infos */
     UI_Panel(1200, 100, 700, 960, UI_BG_PANEL);
     UI_Text(1220, 112, 3, UI_ACCENT, "SPIELER-INVENTAR");
@@ -1987,6 +2103,50 @@ static void DrawHeroesView(void) {
     }
 }
 
+/* ---- MAPS-Ansicht: gewählten Helden auf eine der 100 Maps schicken ---- */
+static void DrawMapsView(void) {
+    int n = DefinedHeroCount();
+    int hero = SelectedHero;
+    int heroValid = (hero >= 0 && hero < MAX_HEROES && heroes[hero].isHero);
+
+    /* Links: Helden-Liste (Klick wählt den Helden zum Schicken) */
+    UI_Panel(20, 100, 400, 960, UI_BG_PANEL);
+    UI_Text(40, 112, 3, UI_ACCENT, "HELDEN");
+    for (int i = 0; i < MAX_HEROES; i++) {
+        char label[128];
+        int y = 160 + i * 56;
+        if (i < n && heroes[i].isHero) {
+            snprintf(label, sizeof(label), "%02d %s -> MAP %02d", i + 1, heroes[i].name, heroes[i].map);
+        } else {
+            snprintf(label, sizeof(label), "%02d LEER", i + 1);
+        }
+        UI_Button(36, y, 368, 48, label, 2, UIID_HERO0 + i);
+        if (i == SelectedHero && heroes[i].isHero)
+            UI_Frame(33, y - 3, 374, 54, 3, UI_ACCENT_EXT);
+    }
+
+    /* Rechts: 10 Chapter-Zeilen à 10 Map-Buttons (Map-ID = Chapter*10+Basis) */
+    UI_Panel(440, 100, 1460, 960, UI_BG_PANEL);
+    UI_Text(460, 112, 3, UI_ACCENT, "MAPS - HELD SCHICKEN");
+    for (int ch = 0; ch < MG_CHAPTERS; ch++) {
+        int y = 168 + ch * 84;
+        const MG_ChapterDef *cd = MG_ChapterGet(ch);
+        char rowlab[64];
+        snprintf(rowlab, sizeof(rowlab), "K%02d %s", ch + 1, cd ? cd->name : "?");
+        UI_Text(460, y + 16, 2, UI_TEXT_DIM, rowlab);
+        for (int m = 0; m < MG_MAPS_PER_CHAPTER; m++) {
+            int mapID = ch * MG_MAPS_PER_CHAPTER + m;
+            int bx = 700 + m * 118;
+            char lab[16];
+            snprintf(lab, sizeof(lab), "%02d", mapID);
+            UI_Button(bx, y, 108, 56, lab, 2, UIID_MAP0 + mapID);
+            if (heroValid && heroes[hero].map == mapID)
+                UI_Frame(bx - 3, y - 3, 114, 62, 3, UI_ACCENT_EXT);
+        }
+    }
+    UI_Text(460, 1006, 2, UI_TEXT_DIM, "KLICK AUF EINE MAP SCHICKT DEN GEWÄHLTEN HELD HIN");
+}
+
 void GameMain(void) {
     engineStep = 0;
     InitSettings();
@@ -2023,7 +2183,7 @@ void GameMain(void) {
 
     {
         int hv = Headless_StartView();
-        viewMode = (hv >= 0 && hv <= 2) ? hv : 1;
+        viewMode = (hv >= 0 && hv <= 3) ? hv : 1;
     }
     TestGame();
     {   /* Debug: Kisten für UI-Verifikation verteilt (PANOPTAI_DEBUGCHESTS);
@@ -2092,13 +2252,18 @@ void GameMain(void) {
             }
             DrawGridOverlayUI();
             DrawViewTopBar();
-        } else {
+        } else if (viewMode==2) {
             DrawOutput(Canvas);
             /* Hintergrund: bewusster Fill statt CanvasBG-Textur — der SW-Renderer
              * rendert grosse opaque CreateImageFromPixels-Texturen auf Render-
              * Targets als Weiss (Upstream-Verhalten); FillRect ist pixeltreu. */
             FillRect(0, 0, renderWidth, renderHeight, RGBA(30, 30, 42, 255));
             DrawHeroesView();
+            DrawViewTopBar();
+        } else {
+            DrawOutput(Canvas);
+            FillRect(0, 0, renderWidth, renderHeight, RGBA(30, 30, 42, 255));
+            DrawMapsView();
             DrawViewTopBar();
         }
         ProcessUIClicks();

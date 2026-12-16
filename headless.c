@@ -62,7 +62,7 @@ void Headless_Init(void)
     e = getenv("PANOPTAI_VIEW");
     if (e && *e) {
         int v = atoi(e);
-        if (v >= 0 && v <= 2) headlessStartView = v; /* 0=Vollbild 1=Raster 2=Helden */
+        if (v >= 0 && v <= 3) headlessStartView = v; /* 0=Vollbild 1=Raster 2=Helden 3=Maps */
     }
 
     e = getenv("PANOPTAI_FRAMES");

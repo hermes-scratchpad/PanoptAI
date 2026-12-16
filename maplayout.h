@@ -91,4 +91,10 @@ int MG_MapChapter(int map);   /* map / MG_MAPS_PER_CHAPTER (0..9) */
 int MG_MapBaseMap(int map);   /* map % MG_MAPS_PER_CHAPTER (0..9) */
 const char *MG_MapFullName(int map);
 
+/* Node-Graph-Helfer fuer Figuren-Bewegung (FIX "Helden haengen auf Wegen":
+ * Figuren folgen dem Strassennetz statt Geraden durch unpassierbares Gras). */
+int  MG_MapNearestNode(int map, int worldX, int worldY);
+void MG_MapNodeWorldPos(int map, int node, int *worldX, int *worldY);
+int  MG_MapNodePath(int map, int from, int to, int *out, int maxOut);
+
 #endif
